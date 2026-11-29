@@ -1,0 +1,102 @@
+name: RustScan CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native:
+    name: Native (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            lib: libscancore.so
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            lib: libscancore.so
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            lib: scancore.dll
+          - platform: macos-aarch64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            lib: libscancore.dylib
+          - platform: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            lib: libscancore.dylib
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run Rust tests
+        working-directory: native
+        run: cargo test
+
+      - name: Build release native library
+        working-directory: native
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: native/target/${{ matrix.target }}/release/${{ matrix.lib }}
+
+  package:
+    name: Package multi-platform JAR
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all native binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist-native
+
+      - name: Stage native binaries into plugin resources
+        run: |
+          for dir in dist-native/native-*; do
+            plat="${dir#dist-native/native-}"
+            mkdir -p "plugin/src/main/resources/native/$plat"
+            cp "$dir"/* "plugin/src/main/resources/native/$plat/"
+          done
+          find plugin/src/main/resources/native -type f | sort
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build plugin JAR
+        working-directory: plugin
+        run: mvn -B clean package
+
+      - name: Verify JAR contents
+        run: |
+          JAR=$(ls plugin/target/RustScan-*.jar | head -1)
+          unzip -l "$JAR" | grep -E "native/|plugin.yml|config.yml"
+
+      - name: Upload plugin JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustScan-universal-jar
+          path: plugin/target/RustScan-*.jar

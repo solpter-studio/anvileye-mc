@@ -1,0 +1,7 @@
+native/target/
+plugin/target/
+plugin/src/main/resources/native/
+server/
+.idea/
+*.iml
+.DS_Store

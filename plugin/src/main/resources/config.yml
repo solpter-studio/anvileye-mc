@@ -1,0 +1,32 @@
+max-radius: 16
+default-radius: 4
+block-max-radius: 8
+scan:
+  max-worlds: 4
+  batch-chunks: 8
+  tile-fast-path: true
+  palette-prefilter: true
+  block-budget-ms: 4
+  block-y-min: -64
+  block-y-max: 128
+  max-results: 20
+lag:
+  entity-weight: 1.0
+  tile-weight: 2.0
+  hopper-weight: 5.0
+  spawner-weight: 3.0
+  top-chunks: 10
+history:
+  max-entries: 20
+  directory: history
+watch:
+  enabled: false
+  interval-seconds: 300
+  radius: 6
+  worlds: []
+  lag-threshold: 50.0
+  delta-threshold: 15.0
+  cooldown-seconds: 60
+  webhook-url: ""
+export:
+  directory: exports

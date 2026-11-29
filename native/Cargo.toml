@@ -1,0 +1,17 @@
+[package]
+name = "scancore"
+version = "0.4.0"
+edition = "2021"
+description = "Núcleo nativo de RustScan para Paper"
+license = "MIT"
+
+[lib]
+name = "scancore"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+
+[profile.release]
+lto = true
+strip = true
