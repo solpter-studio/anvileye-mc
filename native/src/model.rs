@@ -65,6 +65,17 @@ pub struct HealthSummary {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct AuditSummary {
+    pub banned_count: usize,
+    pub enchant_count: usize,
+    pub stack_count: usize,
+    pub potion_count: usize,
+    pub critical_count: usize,
+    pub warn_count: usize,
+    pub players_scanned: i32,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct ScanRecord {
     pub scan_id: String,
     pub scan_type: String,
@@ -107,6 +118,8 @@ pub struct EngineConfig {
     pub metrics_bind: String,
     pub metrics_port: u16,
     pub metrics_path: String,
+    pub metrics_web_enabled: bool,
+    pub metrics_auth_token: String,
     pub offline_threads: usize,
     pub health_bloat_kb: u64,
     pub health_tile_bloat_kb: u64,
@@ -114,6 +127,9 @@ pub struct EngineConfig {
     pub health_tile_threshold: i64,
     pub health_hopper_threshold: i64,
     pub health_score_threshold: f64,
+    pub audit_banned_items: Vec<String>,
+    pub audit_flag_spawn_eggs: bool,
+    pub audit_max_potion_amplifier: i32,
 }
 
 impl Default for EngineConfig {
@@ -138,6 +154,8 @@ impl Default for EngineConfig {
             metrics_bind: "127.0.0.1".to_string(),
             metrics_port: 9125,
             metrics_path: "/metrics".to_string(),
+            metrics_web_enabled: true,
+            metrics_auth_token: String::new(),
             offline_threads: 4,
             health_bloat_kb: 256,
             health_tile_bloat_kb: 64,
@@ -145,8 +163,32 @@ impl Default for EngineConfig {
             health_tile_threshold: 32,
             health_hopper_threshold: 16,
             health_score_threshold: 50.0,
+            audit_banned_items: default_banned_items(),
+            audit_flag_spawn_eggs: true,
+            audit_max_potion_amplifier: 4,
         }
     }
+}
+
+pub fn default_banned_items() -> Vec<String> {
+    [
+        "minecraft:bedrock",
+        "minecraft:command_block",
+        "minecraft:chain_command_block",
+        "minecraft:repeating_command_block",
+        "minecraft:command_block_minecart",
+        "minecraft:barrier",
+        "minecraft:structure_block",
+        "minecraft:structure_void",
+        "minecraft:jigsaw",
+        "minecraft:debug_stick",
+        "minecraft:light",
+        "minecraft:spawner",
+        "minecraft:end_portal_frame",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
 }
 
 impl EngineConfig {
@@ -216,6 +258,8 @@ impl EngineConfig {
                         format!("/{val}")
                     };
                 }
+                "metrics_web_enabled" => cfg.metrics_web_enabled = val != "false",
+                "metrics_auth_token" => cfg.metrics_auth_token = val.to_string(),
                 "offline_threads" => {
                     cfg.offline_threads = val
                         .parse::<usize>()
@@ -252,6 +296,29 @@ impl EngineConfig {
                 "health_score_threshold" => {
                     cfg.health_score_threshold =
                         parse_min_finite(val, cfg.health_score_threshold, 1.0);
+                }
+                "audit_banned_items" => {
+                    if !val.is_empty() {
+                        cfg.audit_banned_items = val
+                            .split(',')
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| {
+                                if s.contains(':') {
+                                    s
+                                } else {
+                                    format!("minecraft:{s}")
+                                }
+                            })
+                            .collect();
+                    }
+                }
+                "audit_flag_spawn_eggs" => cfg.audit_flag_spawn_eggs = val != "false",
+                "audit_max_potion_amplifier" => {
+                    cfg.audit_max_potion_amplifier = val
+                        .parse::<i32>()
+                        .unwrap_or(cfg.audit_max_potion_amplifier)
+                        .clamp(0, 255);
                 }
                 _ => {}
             }

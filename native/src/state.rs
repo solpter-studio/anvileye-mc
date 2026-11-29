@@ -3,7 +3,9 @@ use crate::anvil::OfflineOutcome;
 use crate::exporter;
 use crate::history::HistoryStore;
 use crate::metrics::MetricsRuntime;
-use crate::model::{now_millis, ChunkRecord, EngineConfig, HealthSummary, NearestBlock, ScanRecord};
+use crate::model::{
+    now_millis, AuditSummary, ChunkRecord, EngineConfig, HealthSummary, NearestBlock, ScanRecord,
+};
 use crate::scanner;
 use crate::watch::WatchEngine;
 use std::collections::BTreeMap;
@@ -92,6 +94,7 @@ impl EngineState {
         self.last_scan = self.history.latest().cloned();
         self.watch.apply_config(&self.config);
         let metrics_msg = self.metrics.configure(&self.config);
+        self.metrics.sync_history(self.history.all_entries().to_vec());
 
         let mut out = String::from("OK\n");
         if let Some(msg) = metrics_msg {
@@ -433,21 +436,35 @@ impl EngineState {
         match record.scan_type.as_str() {
             "blocks" => self.format_blocks_summary(&record, &mut out),
             "entities" => format_entities_summary(&record, total_entities, total_tiles, &mut out),
-            "items" => self.format_items_summary(&record, outcome.min_count, &mut out),
+            "items" | "players" => self.format_items_summary(&record, outcome.min_count, outcome.players_scanned, &mut out),
             "health" => self.format_health_summary(&record, outcome.health_summary.as_ref(), &mut out),
+            "audit" => self.format_audit_summary(&record, outcome.audit_summary.as_ref(), &mut out),
             _ => self.format_lag_summary(&record, &mut out),
         }
 
         let rate = ((record.chunks_scanned as i64) * 1000) / record.duration_ms.max(1);
         let thread_word = if outcome.threads_used == 1 { "hilo" } else { "hilos" };
-        out.push_str(&format!(
-            "LINE\t§7Offline (.mca): §f{}/{} regiones §7· {} {} · {} chunks/s\n",
-            outcome.regions_done,
-            outcome.regions_total,
-            outcome.threads_used,
-            thread_word,
-            rate
-        ));
+        if record.scan_type == "players" {
+            out.push_str(&format!(
+                "LINE\t§7Offline (playerdata): §f{} jugadores §7· {} {} · {} ms\n",
+                outcome.players_scanned, outcome.threads_used, thread_word, record.duration_ms
+            ));
+        } else {
+            let player_note = if outcome.players_scanned > 0 {
+                format!(" · {} jugadores", outcome.players_scanned)
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "LINE\t§7Offline (.mca): §f{}/{} regiones §7· {} {} · {} chunks/s{}\n",
+                outcome.regions_done,
+                outcome.regions_total,
+                outcome.threads_used,
+                thread_word,
+                rate,
+                player_note
+            ));
+        }
         if outcome.corrupt_chunks > 0 && record.scan_type != "health" {
             out.push_str(&format!(
                 "LINE\t§eAviso: §7{} chunks corruptos o incompatibles omitidos.\n",
@@ -471,16 +488,27 @@ impl EngineState {
         out
     }
 
-    fn format_items_summary(&self, r: &ScanRecord, min_count: i64, out: &mut String) {
+    fn format_items_summary(
+        &self,
+        r: &ScanRecord,
+        min_count: i64,
+        players_scanned: i32,
+        out: &mut String,
+    ) {
         if r.containers.is_empty() || r.total == 0 {
             let min_note = if min_count > 1 {
                 format!(" (mín {min_count})")
             } else {
                 String::new()
             };
+            let scope = if r.scan_type == "players" {
+                format!("{players_scanned} jugadores")
+            } else {
+                format!("{} chunks", r.chunks_scanned)
+            };
             out.push_str(&format!(
-                "LINE\t§b[RustScan] §7No se encontraron ítems §f{}{}§7 en {} chunks ({} ms, id {}).\n",
-                r.target_label, min_note, r.chunks_scanned, r.duration_ms, r.scan_id
+                "LINE\t§b[RustScan] §7No se encontraron ítems §f{}{}§7 en {} ({} ms, id {}).\n",
+                r.target_label, min_note, scope, r.duration_ms, r.scan_id
             ));
             return;
         }
@@ -490,13 +518,18 @@ impl EngineState {
         } else {
             "contenedores"
         };
+        let scope = if r.scan_type == "players" {
+            format!("{players_scanned} jugadores")
+        } else {
+            format!("{} chunks", r.chunks_scanned)
+        };
         out.push_str(&format!(
-            "LINE\t§a[RustScan] §f{} × §e{} §fen §f{} {} §7({} chunks, {} ms, id {})\n",
+            "LINE\t§a[RustScan] §f{} × §e{} §fen §f{} {} §7({}, {} ms, id {})\n",
             r.total,
             r.target_label,
             r.containers.len(),
             cont_word,
-            r.chunks_scanned,
+            scope,
             r.duration_ms,
             r.scan_id
         ));
@@ -532,6 +565,83 @@ impl EngineState {
                 "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
                 h.world, h.x, h.y, h.z, line
             ));
+        }
+    }
+
+    fn format_audit_summary(
+        &self,
+        r: &ScanRecord,
+        summary_opt: Option<&AuditSummary>,
+        out: &mut String,
+    ) {
+        let fallback = AuditSummary::default();
+        let s = summary_opt.unwrap_or(&fallback);
+        let badge = if s.critical_count > 0 {
+            "§c[RustScan]"
+        } else if s.warn_count > 0 {
+            "§e[RustScan]"
+        } else {
+            "§a[RustScan]"
+        };
+        let hall_word = if r.findings.len() == 1 {
+            "hallazgo ilegal"
+        } else {
+            "hallazgos ilegales"
+        };
+        out.push_str(&format!(
+            "LINE\t{} §fAuditoría anti-ilegales: §e{} {} §7({} críticos, {} avisos) en {} chunks · {} jugadores ({} ms, id {})\n",
+            badge,
+            r.findings.len(),
+            hall_word,
+            s.critical_count,
+            s.warn_count,
+            r.chunks_scanned,
+            s.players_scanned,
+            r.duration_ms,
+            r.scan_id
+        ));
+        out.push_str(&format!(
+            "LINE\t§7Desglose: §fprohibidos {} §7· §fencantamientos {} §7· §fstacks {} §7· §fpociones {}\n",
+            s.banned_count, s.enchant_count, s.stack_count, s.potion_count
+        ));
+
+        if r.findings.is_empty() {
+            out.push_str("LINE\t§aNo se detectaron ítems ilegales.\n");
+            return;
+        }
+
+        let multi = r.worlds.len() > 1;
+        for (i, f) in r.findings.iter().take(self.config.top_chunks).enumerate() {
+            let prefix = if multi {
+                format!("{} ", f.world)
+            } else {
+                String::new()
+            };
+            let sev = if f.severity == "CRITICAL" {
+                "§c[CRIT]"
+            } else {
+                "§e[WARN]"
+            };
+            let line = format!(
+                "§7{}. {} §f{}[{},{}] §7{}",
+                i + 1,
+                sev,
+                prefix,
+                f.cx,
+                f.cz,
+                f.detail
+            );
+            if let (Some(x), Some(y), Some(z)) = (f.x, f.y, f.z) {
+                out.push_str(&format!(
+                    "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
+                    f.world, x, y, z, line
+                ));
+            } else {
+                out.push_str(&format!(
+                    "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
+                    f.world, f.cx, f.cz, line
+                ));
+            }
         }
     }
 

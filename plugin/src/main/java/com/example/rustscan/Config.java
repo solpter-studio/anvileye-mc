@@ -64,6 +64,8 @@ public final class Config {
         append(sb, "metrics_bind", sanitizeString(c.getString("metrics.bind", "127.0.0.1"), "127.0.0.1"));
         append(sb, "metrics_port", clamp(c.getInt("metrics.port", 9125), 1024, 65535));
         append(sb, "metrics_path", normalizeMetricsPath(c.getString("metrics.path", "/metrics")));
+        append(sb, "metrics_web_enabled", c.getBoolean("metrics.web-enabled", true));
+        append(sb, "metrics_auth_token", sanitizeString(c.getString("metrics.auth-token", ""), ""));
         append(sb, "offline_threads", offlineThreads);
         append(sb, "health_bloat_kb", Math.max(1, c.getInt("health.bloat-kb", 256)));
         append(sb, "health_tile_bloat_kb", Math.max(1, c.getInt("health.tile-bloat-kb", 64)));
@@ -71,6 +73,17 @@ public final class Config {
         append(sb, "health_tile_threshold", Math.max(1, c.getInt("health.tile-threshold", 32)));
         append(sb, "health_hopper_threshold", Math.max(1, c.getInt("health.hopper-threshold", 16)));
         append(sb, "health_score_threshold", Math.max(1.0, c.getDouble("health.score-threshold", 50.0)));
+        List<String> banned = c.getStringList("audit.banned-items");
+        if (!banned.isEmpty()) {
+            String joined = banned.stream()
+                    .map(s -> sanitizeString(s, ""))
+                    .filter(s -> !s.isEmpty())
+                    .reduce((a, b) -> a + "," + b)
+                    .orElse("");
+            append(sb, "audit_banned_items", joined);
+        }
+        append(sb, "audit_flag_spawn_eggs", c.getBoolean("audit.flag-spawn-eggs", true));
+        append(sb, "audit_max_potion_amplifier", clamp(c.getInt("audit.max-potion-amplifier", 4), 0, 255));
         this.nativeTsv = sb.toString();
     }
 

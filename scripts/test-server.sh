@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.8.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.9.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -21,7 +21,7 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.8.0.jar"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.9.0.jar"
 rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
@@ -62,6 +62,8 @@ metrics:
   bind: "127.0.0.1"
   port: ${METRICS_PORT}
   path: "/metrics"
+  web-enabled: true
+  auth-token: ""
 export:
   directory: exports
 offline:
@@ -179,10 +181,62 @@ echo "$OW setblock 32 -60 30 minecraft:hopper" >&3
 echo "$OW setblock 40 -60 40 minecraft:chest" >&3
 echo "$OW setblock 4 -60 0 minecraft:oak_stairs[facing=north]" >&3
 echo "$OW setblock 5 -60 0 minecraft:oak_stairs[facing=south]" >&3
-# Inventario real 1.21.11 para probar /rscan offline items (cofre + shulker anidada + hopper)
+# Inventario real 1.21.11 para probar /rscan offline items (cofre + shulker anidada + hopper) y /rscan audit (espada Sharpness 10 + bedrock)
 echo "$OW item replace block 40 -60 40 container.0 with minecraft:netherite_ingot 16" >&3
 echo "$OW item replace block 40 -60 40 container.1 with minecraft:red_shulker_box[minecraft:container=[{slot:0,item:{id:\"minecraft:netherite_ingot\",count:64}}]]" >&3
+echo "$OW item replace block 40 -60 40 container.2 with minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":10}]" >&3
+echo "$OW item replace block 40 -60 40 container.3 with minecraft:bedrock 3" >&3
 echo "$OW item replace block 30 -60 30 container.0 with minecraft:netherite_ingot 4" >&3
+
+# Crear playerdata/<uuid>.dat real (GZip NBT) + usercache.json para probar /rscan players y /rscan audit
+mkdir -p "$SERVER/world/playerdata"
+python3 - "$SERVER/world/playerdata" "$SERVER/usercache.json" <<'PY'
+import gzip, os, struct, sys
+
+pdir, ucache = sys.argv[1], sys.argv[2]
+uuid = "11111111-2222-3333-4444-555555555555"
+
+buf = bytearray()
+def u8(v): buf.append(v & 0xff)
+def i32(v): buf.extend(struct.pack('>i', v))
+def f64(v): buf.extend(struct.pack('>d', v))
+def s(txt):
+    b = txt.encode('utf-8')
+    buf.extend(struct.pack('>H', len(b)))
+    buf.extend(b)
+
+u8(10); s("")
+u8(8); s("Dimension"); s("minecraft:overworld")
+u8(9); s("Pos"); u8(6); i32(3); f64(8.5); f64(-60.0); f64(8.5)
+# Inventory: 10 netherite_ingot
+u8(9); s("Inventory"); u8(10); i32(1)
+u8(8); s("id"); s("minecraft:netherite_ingot")
+u8(3); s("count"); i32(10)
+u8(0)
+# EnderItems: shulker con 20 netherite_ingot + stack ilegal x2 de totems
+u8(9); s("EnderItems"); u8(10); i32(2)
+u8(8); s("id"); s("minecraft:purple_shulker_box")
+u8(3); s("count"); i32(1)
+u8(10); s("components")
+u8(9); s("minecraft:container"); u8(10); i32(1)
+u8(3); s("slot"); i32(0)
+u8(10); s("item")
+u8(8); s("id"); s("minecraft:netherite_ingot")
+u8(3); s("count"); i32(20)
+u8(0)
+u8(0)
+u8(0)
+u8(0)
+u8(8); s("id"); s("minecraft:totem_of_undying")
+u8(3); s("count"); i32(2)
+u8(0)
+u8(0)
+
+with gzip.open(os.path.join(pdir, f"{uuid}.dat"), "wb") as f:
+    f.write(buf)
+with open(ucache, "w", encoding="utf-8") as f:
+    f.write(f'[{{"name":"OfflineSteve","uuid":"{uuid}","expiresOn":"2027-01-01 00:00:00 +0000"}}]\n')
+PY
 
 for i in $(seq 1 20); do
     echo "$OW summon minecraft:zombie 5 -60 5 {NoAI:1b,PersistenceRequired:1b}" >&3
@@ -291,6 +345,28 @@ echo "rscan items minecraft:netherite_ingot all --min 10" >&3
 sleep 2
 echo "rscan offline health 2 --bloat-kb 20 --export" >&3
 sleep 2
+echo "rscan players minecraft:netherite_ingot --export" >&3
+sleep 2
+echo "rscan items minecraft:netherite_ingot all --players" >&3
+sleep 2
+echo "rscan audit 2 --export" >&3
+sleep 2
+echo "rscan web" >&3
+sleep 1
+
+echo "Consultando Panel Web interactivo y API JSON embebida en Rust..."
+WEB_HTML="$SERVER/web-dashboard.html"
+WEB_OV="$SERVER/web-overview.json"
+WEB_HIST="$SERVER/web-history.json"
+WEB_SCAN="$SERVER/web-scan-latest.json"
+WEB_CSV="$SERVER/web-scan-latest.csv"
+WEB_CLUST="$SERVER/web-clusters-latest.json"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/" -o "$WEB_HTML"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/overview" -o "$WEB_OV"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/history" -o "$WEB_HIST"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/scan/latest" -o "$WEB_SCAN"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/scan/latest.csv" -o "$WEB_CSV"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/clusters/latest" -o "$WEB_CLUST"
 
 echo "Probando casos de error y entradas inválidas..."
 echo "rscan blocks material_inexistente 2" >&3
@@ -321,8 +397,8 @@ exec 3>&-
 echo
 echo "=== Resultado de la prueba ==="
 perl -pe 's/\e\[[0-9;]*m//g' console.out \
-    | grep -E "RustScan|Offline \(\.mca\)|Auditoría|NBT total:|Desglose:|shulker/bundle|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
-    | tail -n 130 || true
+    | grep -E "RustScan|Offline \(|Auditoría|Panel Web|NBT total:|Desglose:|shulker/bundle|OfflineSteve|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
+    | tail -n 150 || true
 
 echo
 echo "=== Prometheus /metrics (extracto) ==="
@@ -344,7 +420,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.8.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.8.0"
+grep -q "Núcleo RustScan versión 0.9.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.9.0"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
@@ -390,7 +466,7 @@ grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no regi
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
-grep -q '"version":"0.8.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.8.0"
+grep -q '"version":"0.9.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.9.0"
 grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 
@@ -421,6 +497,35 @@ grep -q "NBT total:" <<<"$CLEAN" \
     || fail "offline health no reportó el total de NBT"
 grep -Eq "Desglose: corruptos 0 · bloat/book-ban [1-9][0-9]* · lag dormido [1-9][0-9]*" <<<"$CLEAN" \
     || fail "offline health no detectó bloat (>=20 KiB) y lag dormido (>=20.0)"
+
+# Validaciones de playerdata/*.dat, auditoría anti-ilegales y Panel Web Rust
+grep -q "30 × minecraft:netherite_ingot en 2 contenedores (1 jugadores" <<<"$CLEAN" \
+    || fail "/rscan players no contó 30 netherite_ingot en OfflineSteve (10 inv + 20 ender shulker)"
+grep -q "PLAYER:OfflineSteve:EnderChest — 20 ítems (20 en shulker/bundle)" <<<"$CLEAN" \
+    || fail "/rscan players no detectó la shulker dentro del EnderChest de OfflineSteve"
+grep -q "114 × minecraft:netherite_ingot en 4 contenedores" <<<"$CLEAN" \
+    || fail "/rscan items --players no combinó mundo (84) + jugador offline (30) = 114"
+grep -q "Auditoría anti-ilegales: 3 hallazgos ilegales (3 críticos, 0 avisos)" <<<"$CLEAN" \
+    || fail "/rscan audit no detectó exactamente los 3 hallazgos ilegales (bedrock, sharpness 10, totem x2)"
+grep -q "Desglose: prohibidos 1 · encantamientos 1 · stacks 1 · pociones 0" <<<"$CLEAN" \
+    || fail "/rscan audit no desglosó prohibidos 1, encantamientos 1, stacks 1"
+grep -q "Panel Web interactivo: http://127.0.0.1:${METRICS_PORT}/" <<<"$CLEAN" \
+    || fail "/rscan web no mostró la URL del Panel Web interactivo"
+
+grep -q "<title>RustScan Dashboard</title>" "$WEB_HTML" || fail "GET / no devolvió el HTML del Panel Web"
+grep -q "world,chunkX,chunkZ,count,score" "$WEB_CSV" || fail "GET /api/scan/latest.csv no devolvió CSV válido"
+python3 - "$WEB_OV" "$WEB_HIST" "$WEB_SCAN" "$WEB_CLUST" <<'PY' || fail "API JSON del Panel Web inválida"
+import json, sys
+ov = json.load(open(sys.argv[1]))
+hist = json.load(open(sys.argv[2]))
+scan = json.load(open(sys.argv[3]))
+clust = json.load(open(sys.argv[4]))
+assert ov["version"] == "0.9.0" and ov["engine"] == "rust" and ov["totalScans"] >= 10, ov
+assert len(hist) >= 10, len(hist)
+assert scan["type"] == "audit" and len(scan.get("findings", [])) == 3, scan
+assert clust["scanId"] == scan["scanId"] and "clusters" in clust, clust
+print(f"Panel Web API validado: {len(hist)} scans en historial, último={scan['scanId']} ({scan['type']})")
+PY
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
 test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"
@@ -472,7 +577,7 @@ for path in json_files:
     for key, typ in required.items():
         assert key in data, f"{path}: falta campo obligatorio '{key}'"
         assert isinstance(data[key], typ), f"{path}: '{key}' tipo inválido"
-    assert data["scanId"] and data["type"] in {"blocks", "entities", "lag", "items", "health"}
+    assert data["scanId"] and data["type"] in {"blocks", "entities", "lag", "items", "players", "health", "audit"}
     assert len(data["worlds"]) >= 1 and "nearest" in data
     for ch in data["chunks"]:
         for ck in ("world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"):

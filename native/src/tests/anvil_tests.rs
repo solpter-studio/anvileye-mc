@@ -795,3 +795,288 @@ fn anvil_offline_health_detects_corrupt_bookban_bloat_and_dormant_lag() {
     assert!(exp_json.contains("\"category\":\"bloat\""), "{exp_json}");
     assert!(exp_json.contains("\"category\":\"dormant_lag\""), "{exp_json}");
 }
+
+/// Empaqueta bytes en formato Minecraft `LZ4Block` (lz4-java `LZ4BlockInputStream`).
+fn encode_mc_lz4_block(raw: &[u8], compressed: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"LZ4Block");
+    if compressed {
+        let comp = lz4_flex::block::compress(raw);
+        out.push(0x20 | 0x06); // método LZ4 + block size 64KiB
+        out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // checksum
+        out.extend_from_slice(&comp);
+    } else {
+        out.push(0x10 | 0x06); // método RAW
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(raw);
+    }
+    // Bloque terminador (decomp_len = 0, comp_len = 0)
+    out.extend_from_slice(b"LZ4Block");
+    out.push(0x10 | 0x06);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+#[test]
+fn anvil_lz4_block_and_frame_decompression_in_real_mca() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-lz4");
+    let ow = tmp.path().join("world");
+
+    let mut idx = [0usize; 4096];
+    idx[4 << 8] = 1;
+    idx[(4 << 8) | 1] = 1;
+    let c0_nbt = build_region_chunk_nbt(
+        0,
+        0,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx))],
+        &[],
+        false,
+    );
+    let c1_nbt = build_region_chunk_nbt(
+        1,
+        0,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx))],
+        &[],
+        false,
+    );
+    let c2_nbt = build_region_chunk_nbt(
+        2,
+        0,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx))],
+        &[],
+        false,
+    );
+
+    // 1) LZ4Block comprimido (0x20), 2) LZ4Block raw (0x10), 3) LZ4 Frame estándar
+    let lz4_comp = encode_mc_lz4_block(&c0_nbt, true);
+    let lz4_raw = encode_mc_lz4_block(&c1_nbt, false);
+    let mut frame_enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    frame_enc.write_all(&c2_nbt).unwrap();
+    let lz4_frame = frame_enc.finish().unwrap();
+
+    write_mca(
+        &ow.join("region"),
+        0,
+        0,
+        &[
+            (0, 0, 4, lz4_comp, false),
+            (1, 0, 4, lz4_raw, false),
+            (2, 0, 4, lz4_frame, false),
+            (3, 0, 4, b"LZ4Block-corrupt-truncated".to_vec(), false),
+        ],
+    );
+
+    let req = OfflineRequest::parse_tsv(&format!(
+        "mode\tblocks\ntargets\tminecraft:diamond_block\nradius\t-1\nworld\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out = run_offline_scan(&req, &EngineConfig::default(), "lz400001".into()).unwrap();
+    assert_eq!(out.record.chunks_scanned, 3);
+    assert_eq!(out.record.total, 6);
+    assert_eq!(out.corrupt_chunks, 1);
+
+    // También prueba directa de decompress_lz4 con magic desconocido
+    let mut buf = Vec::new();
+    assert!(crate::anvil::decompress_lz4(b"NOTLZ4", &mut buf).is_err());
+}
+
+fn build_playerdata_nbt(include_illegals: bool) -> Vec<u8> {
+    let mut b = NbtBuf::new_root();
+    b.tag_str("Dimension", "minecraft:overworld");
+    b.tag_list_start("Pos", 6, 3);
+    b.0.extend_from_slice(&12.5f64.to_be_bytes());
+    b.0.extend_from_slice(&64.0f64.to_be_bytes());
+    b.0.extend_from_slice(&(-8.2f64).to_be_bytes());
+
+    // Inventory: 10 netherite_ingot (+ opcionalmente bedrock si include_illegals)
+    b.tag_list_start("Inventory", 10, if include_illegals { 2 } else { 1 });
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 10);
+    b.end();
+    if include_illegals {
+        b.tag_str("id", "minecraft:bedrock");
+        b.tag_int("count", 64);
+        b.end();
+    }
+
+    // EnderItems: shulker box (apilada x2 si include_illegals) con 32 netherite_ingot dentro
+    b.tag_list_start("EnderItems", 10, 1);
+    b.tag_str("id", "minecraft:purple_shulker_box");
+    b.tag_int("count", if include_illegals { 2 } else { 1 });
+    b.tag_compound_start("components");
+    b.tag_list_start("minecraft:container", 10, 1);
+    b.tag_int("slot", 0);
+    b.tag_compound_start("item");
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 32);
+    b.end();
+    b.end();
+    b.end(); // components
+    b.end(); // shulker
+
+    b.finish()
+}
+
+#[test]
+fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-players");
+    let ow = tmp.path().join("world");
+    let pdir = ow.join("playerdata");
+    fs::create_dir_all(&pdir).unwrap();
+
+    let uuid = "11111111-2222-3333-4444-555555555555";
+    let gz = compress_bytes(1, &build_playerdata_nbt(false));
+    fs::write(pdir.join(format!("{uuid}.dat")), gz).unwrap();
+    // usercache.json en la carpeta del servidor (padre de world)
+    fs::write(
+        tmp.path().join("usercache.json"),
+        format!(r#"[{{"name":"StevePro","uuid":"{uuid}","expiresOn":"2027-01-01"}}]"#),
+    )
+    .unwrap();
+
+    // 1) Modo `players` puro
+    let req = OfflineRequest::parse_tsv(&format!(
+        "mode\tplayers\ntargets\tminecraft:netherite_ingot\nserver_dir\t{}\nworld\tworld\t{}\n",
+        tmp.path().display(),
+        ow.display()
+    ))
+    .unwrap();
+    let out = run_offline_scan(&req, &EngineConfig::default(), "plr00001".into()).unwrap();
+    assert_eq!(out.players_scanned, 1);
+    assert_eq!(out.record.total, 42); // 10 inv + 32 ender shulker
+    assert_eq!(out.record.containers.len(), 2);
+    assert_eq!(out.record.containers[0].kind, "PLAYER:StevePro:EnderChest");
+    assert_eq!(out.record.containers[0].count, 32);
+    assert_eq!(out.record.containers[0].nested_count, 32);
+    assert_eq!(out.record.containers[1].kind, "PLAYER:StevePro:Inventory");
+    assert_eq!(out.record.containers[1].count, 10);
+
+    let data_dir = tmp.path().join("plugin_data");
+    let mut eng = EngineState::default();
+    eng.init(data_dir.to_str().unwrap(), "");
+    let rendered = eng.finish_offline(out);
+    assert!(rendered.contains("42 × §eminecraft:netherite_ingot"), "{rendered}");
+    assert!(rendered.contains("PLAYER:StevePro:EnderChest"), "{rendered}");
+    assert!(rendered.contains("Offline (playerdata): §f1 jugadores"), "{rendered}");
+}
+
+#[test]
+fn anvil_audit_detects_banned_overmax_enchant_conflicts_illegal_stacks_and_potions() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-audit");
+    let ow = tmp.path().join("world");
+    let pdir = ow.join("playerdata");
+    fs::create_dir_all(&pdir).unwrap();
+
+    // Cofre en (10,-60,10) con:
+    //  1) Espada con Sharpness 10 (over-max CRITICAL) + Smite 3 (conflicto WARN con sharpness)
+    //  2) Libro encantado con Sharpness 4 + Smite 4 (VÁLIDO: los libros pueden tener encantamientos conflictivos)
+    //  3) Spawn egg prohibido (zombie_spawn_egg)
+    //  4) Poción con custom_effects amplifier 125 (illegal_potion CRITICAL)
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 4671);
+    b.tag_list_start("block_entities", 10, 1);
+    b.tag_str("id", "minecraft:chest");
+    b.tag_int("x", 10);
+    b.tag_int("y", -60);
+    b.tag_int("z", 10);
+    b.tag_list_start("Items", 10, 4);
+
+    // Item 0: espada ilegal (formato 1.21.5+ directo en minecraft:enchantments)
+    b.tag_str("id", "minecraft:diamond_sword");
+    b.tag_int("count", 1);
+    b.tag_compound_start("components");
+    b.tag_compound_start("minecraft:enchantments");
+    b.tag_int("minecraft:sharpness", 10);
+    b.tag_int("minecraft:smite", 3);
+    b.end();
+    b.end();
+    b.end();
+
+    // Item 1: libro encantado legal (stored_enchantments con levels wrapper 1.21.4)
+    b.tag_str("id", "minecraft:enchanted_book");
+    b.tag_int("count", 1);
+    b.tag_compound_start("components");
+    b.tag_compound_start("minecraft:stored_enchantments");
+    b.tag_compound_start("levels");
+    b.tag_int("minecraft:sharpness", 4);
+    b.tag_int("minecraft:smite", 4);
+    b.end();
+    b.end();
+    b.end();
+    b.end();
+
+    // Item 2: zombie_spawn_egg prohibido
+    b.tag_str("id", "minecraft:zombie_spawn_egg");
+    b.tag_int("count", 1);
+    b.end();
+
+    // Item 3: poción ilegal con strength amplifier 125
+    b.tag_str("id", "minecraft:splash_potion");
+    b.tag_int("count", 1);
+    b.tag_compound_start("components");
+    b.tag_compound_start("minecraft:potion_contents");
+    b.tag_list_start("custom_effects", 10, 1);
+    b.tag_str("id", "minecraft:strength");
+    b.tag_byte("amplifier", 125);
+    b.end();
+    b.end();
+    b.end();
+    b.end();
+
+    b.end(); // chest
+    write_mca(&ow.join("region"), 0, 0, &[(0, 0, 2, b.finish(), false)]);
+
+    // Jugador offline con bedrock (banned_item) + shulker apilada x2 (illegal_stack)
+    let uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    fs::write(
+        pdir.join(format!("{uuid}.dat")),
+        compress_bytes(1, &build_playerdata_nbt(true)),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("usercache.json"),
+        format!(r#"[{{"name":"DuperX","uuid":"{uuid}"}}]"#),
+    )
+    .unwrap();
+
+    let req = OfflineRequest::parse_tsv(&format!(
+        "mode\taudit\ninclude_players\ttrue\nauto_export\ttrue\nserver_dir\t{}\nworld\tworld\t{}\n",
+        tmp.path().display(),
+        ow.display()
+    ))
+    .unwrap();
+    let out = run_offline_scan(&req, &EngineConfig::default(), "aud00001".into()).unwrap();
+    let summary = out.audit_summary.as_ref().expect("audit_summary esperado");
+
+    assert_eq!(summary.players_scanned, 1);
+    assert_eq!(summary.banned_count, 2); // zombie_spawn_egg + bedrock
+    assert_eq!(summary.enchant_count, 2); // sharpness 10 + sharpness/smite conflict (book NOT flagged!)
+    assert_eq!(summary.stack_count, 1); // purple_shulker_box x2
+    assert_eq!(summary.potion_count, 1); // strength amp 125
+    assert_eq!(out.record.findings.len(), 6);
+
+    let data_dir = tmp.path().join("plugin_data");
+    let mut eng = EngineState::default();
+    eng.init(data_dir.to_str().unwrap(), "");
+    let rendered = eng.finish_offline(out);
+    assert!(rendered.contains("Auditoría anti-ilegales: §e6 hallazgos ilegales"), "{rendered}");
+    assert!(rendered.contains("DuperX"), "{rendered}");
+    assert!(rendered.contains("sharpness 10"), "{rendered}");
+
+    let exp = fs::read_to_string(data_dir.join("exports/aud00001-audit.json")).unwrap();
+    assert_valid_json_structure(&exp);
+    assert!(exp.contains("\"category\":\"illegal_enchant\""), "{exp}");
+    assert!(exp.contains("\"category\":\"illegal_stack\""), "{exp}");
+    assert!(exp.contains("\"category\":\"illegal_potion\""), "{exp}");
+    assert!(exp.contains("\"category\":\"banned_item\""), "{exp}");
+}

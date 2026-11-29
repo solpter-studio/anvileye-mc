@@ -469,3 +469,89 @@ fn metrics_render_prometheus_escapes_quotes_backslashes_and_newlines_in_labels()
         "{out}"
     );
 }
+
+#[test]
+fn web_dashboard_api_endpoints_csv_clusters_diff_and_bearer_token_auth() {
+    let port = pick_free_port();
+    let mut cfg = EngineConfig::default();
+    cfg.metrics_enabled = true;
+    cfg.metrics_bind = "127.0.0.1".into();
+    cfg.metrics_port = port;
+    cfg.metrics_web_enabled = true;
+    cfg.metrics_auth_token = "secret123".into();
+
+    let mut rt = MetricsRuntime::default();
+    rt.configure(&cfg);
+    rt.update_server(19.8, 12.4);
+
+    let s1 = ScanRecord {
+        scan_id: "web00001".into(),
+        scan_type: "lag".into(),
+        target_label: "lag".into(),
+        worlds: vec!["world".into()],
+        chunks_scanned: 2,
+        total: 10,
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 0, z: 0, score: 10.0, entities: 10, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 1, z: 0, score: 5.0, entities: 5, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let s2 = ScanRecord {
+        scan_id: "web00002".into(),
+        scan_type: "lag".into(),
+        target_label: "lag".into(),
+        worlds: vec!["world".into()],
+        chunks_scanned: 2,
+        total: 25,
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 0, z: 0, score: 25.0, entities: 25, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 1, z: 0, score: 5.0, entities: 5, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    rt.record_scan(&s1);
+    rt.record_scan(&s2);
+
+    // 1) Sin token -> 401 Unauthorized en /api/overview; /health sigue 200 OK
+    let unauth = send_raw_http(port, "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"), "{unauth}");
+    let health = send_raw_http(port, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+
+    // 2) Con ?token= -> 200 OK en HTML dashboard
+    let html = send_raw_http(port, "GET /?token=secret123 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    assert!(html.starts_with("HTTP/1.1 200 OK"), "{html}");
+    assert!(html.contains("<title>RustScan Dashboard</title>"), "{html}");
+
+    // 3) Con Authorization: Bearer -> /api/overview, /api/history, /api/scan/latest, .csv, /api/clusters/latest, /api/diff
+    let auth = "Authorization: Bearer secret123\r\nConnection: close\r\n\r\n";
+    for ep in [
+        "/api/overview",
+        "/api/history",
+        "/api/scan/latest",
+        "/api/clusters/latest",
+        "/api/diff?a=web00001&b=web00002",
+    ] {
+        let resp = send_raw_http(port, &format!("GET {ep} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"));
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{ep}: {resp}");
+        let body = resp.split("\r\n\r\n").nth(1).unwrap();
+        assert_valid_json_structure(body);
+    }
+
+    let diff_resp = send_raw_http(
+        port,
+        &format!("GET /api/diff?a=web00001&b=web00002 HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"),
+    );
+    assert!(diff_resp.contains("\"deltaTotal\":15"), "{diff_resp}");
+
+    let csv_resp = send_raw_http(
+        port,
+        &format!("GET /api/scan/web00002.csv HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"),
+    );
+    assert!(csv_resp.starts_with("HTTP/1.1 200 OK"), "{csv_resp}");
+    assert!(csv_resp.contains("Content-Disposition: attachment; filename=\"web00002-lag.csv\""));
+    assert!(csv_resp.contains("world,chunkX,chunkZ,count,score"));
+
+    rt.stop();
+}

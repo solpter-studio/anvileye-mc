@@ -1,13 +1,15 @@
 # RustScan
 
-Plugin de administración para **Paper** con arquitectura **Rust-first** (~75 %
-Rust / ~25 % Java): casi toda la lógica del plugin —incluyendo un **escáner
-offline paralelo de regiones Anvil `.mca`** (bloques, ítems en cofres/shulkers/bundles,
-auditoría de salud de chunks, entidades y lag) directamente desde disco sin
-cargar chunks en Paper— corre en un núcleo nativo **Rust** vía JNI, mientras
-Java actúa únicamente como adaptador fino de Bukkit/Paper.
+Plugin de administración y auditoría para **Paper y Folia** con arquitectura
+**Rust-first** (**80 % Rust / 20 % Java**): prácticamente todo el motor corre en
+una librería nativa **Rust** vía JNI (escáner online y offline paralelo `.mca`
+con **Zlib, GZip, raw y LZ4**, buscador de ítems en cofres/shulkers/bundles y
+`playerdata/*.dat` + Ender Chests, auditoría anti-ilegales, auditoría de salud
+de chunks, historial, diff, clusters BFS, heatmap 2D, watch, webhooks,
+Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamente
+como adaptador fino de Bukkit/Paper/Folia.
 
-> Estado: **v0.8.0**, probado en Paper 1.21.11 con Java 21 (**110 tests
+> Estado: **v0.9.0**, probado en Paper 1.21.11 con Java 21 (**115 tests
 > unitarios** + integración real en Paper).
 
 ## Qué hace
@@ -15,55 +17,61 @@ Java actúa únicamente como adaptador fino de Bukkit/Paper.
 - `/rscan blocks <material[,material]> [radio] [--offline] [--save] [--y min:max] [--at x,z]` — cuenta
   uno o varios bloques, devuelve el más cercano y el top de chunks.
 - `/rscan entities [radio] [--offline] [--save] [--type <tipo>] [--at x,z]` — cuenta entidades y tile entities.
-- `/rscan lag [radio] [--offline] [--save] [--at x,z]` — ranking de chunks según una heurística configurable.
-- `/rscan items <item[,item]> [all|radio] [--min N] [--save] [--world <w>|--all-worlds] [--export]` —
+- `/rscan lag [radio] [--offline] [--save] [--at x,z]` — ranking de chunks según heurística configurable.
+- `/rscan items <item[,item]> [all|radio] [--players] [--min N] [--save] [--export]` —
   buscador offline de ítems/alijos/dupes en **cofres, barrels, hoppers, shulkers
   anidadas (MC 1.21+ `minecraft:container` y legado), bundles (`minecraft:bundle_contents`),
-  hornos, macetas, vagonetas con cofre, burros/mulas, item frames y equipamiento**,
-  con coordenadas exactas clicables (`/tp`) y filtro `--min N`.
-- `/rscan health [all|radio] [--bloat-kb N] [--save] [--world <w>|--all-worlds] [--export]` —
-  auditoría offline de salud del mundo: detecta **chunks corruptos con coordenadas exactas**,
-  **NBT bloat / posibles book-bans o shulker-bans por tile entity**, y **granjas dormidas**
-  en chunks descargados.
-- `/rscan offline <blocks|entities|lag|items|health> ... [all|radio] [--save]` —
-  atajo para ejecutar cualquier modo directamente sobre archivos `.mca`
-  (`region/` y `entities/`, Overworld, `DIM-1` Nether y `DIM1` End) en hilos
-  Rust en paralelo, con **0 % impacto en el main thread**.
-- `/rscan clusters [id]` — agrupa chunks adyacentes activos en **Rust** (BFS 4-conexo).
-- `/rscan heatmap [id] [--world <mundo>]` — mapa de calor 2D en **Rust**
-  (grilla clicable con colores Adventure en juego; ASCII en consola).
-- `/rscan history [n]` — historial persistido en disco por **Rust**.
-- `/rscan diff [idA] [idB]` — compara dos escaneos en **Rust** (deltas por tipo y chunk).
-- `/rscan watch <status|on|off|now>` — monitor programado con alertas por umbral
-  y pico de lag, más webhook JSON enviado desde **Rust**.
-- `/rscan metrics` — servidor HTTP embebido en **Rust** (`/metrics` Prometheus y `/health`).
-- `/rscan status` / `/rscan cancel` / `/rscan export [json|csv]` / `/rscan reload`.
+  vagonetas, burros/mulas, item frames, equipamiento y (con `--players`) inventarios
+  y Ender Chests offline**.
+- `/rscan players <item[,item]> [--min N] [--export]` — escanea únicamente
+  `world/playerdata/*.dat` (Inventory, EnderItems y equipment) resolviendo nombres
+  desde `usercache.json`.
+- `/rscan audit [all|radio] [--no-players] [--save] [--export]` — auditoría
+  anti-ilegales sobre cofres, shulkers, entidades y `playerdata`: detecta **ítems
+  prohibidos** (bedrock, command blocks, spawn eggs, etc.), **encantamientos
+  imposibles o incompatibles**, **stacks ilegales** (shulkers/totems apilados) y
+  **pociones modificadas** (`custom_effects`).
+- `/rscan health [all|radio] [--bloat-kb N] [--save] [--export]` — auditoría de
+  salud del mundo: **chunks corruptos con coordenadas exactas**, **NBT bloat /
+  posibles book-bans por tile entity** y **granjas dormidas** en chunks descargados.
+- `/rscan offline <blocks|entities|lag|items|players|health|audit> ...` — atajo
+  directo para escaneo paralelo `.mca` (**Zlib, GZip, raw, LZ4Block/Frame y `.mcc`**)
+  con **0 % impacto en el main thread** y **100 % seguro en Folia**.
+- `/rscan web` / `/rscan metrics` — servidor HTTP embebido en **Rust** con
+  **Panel Web interactivo** (Canvas Heatmap 2D con zoom/pan/copy-`/tp`, tabla de
+  alijos y jugadores, tabla de hallazgos `health`/`audit`, clusters, diff visual,
+  descarga JSON/CSV, gráfica de TPS/MSPT y token Bearer opcional) + `/metrics`
+  Prometheus y `/health`.
+- `/rscan clusters [id]` · `/rscan heatmap [id]` · `/rscan history [n]` ·
+  `/rscan diff [idA] [idB]` · `/rscan watch <status|on|off|now>` ·
+  `/rscan status` · `/rscan cancel` · `/rscan export [json|csv]` · `/rscan reload`.
 
-## Arquitectura Rust-first (~75 % Rust / ~25 % Java)
+## Arquitectura Rust-first (80 % Rust / 20 % Java)
 
 ```
-Paper / Bukkit (capa fina en Java — 6 archivos, ~25 % SLOC)
+Paper / Folia (capa fina en Java — 6 archivos, ~20 % SLOC, folia-supported: true)
   RustScanPlugin  -> ciclo de vida onEnable/onDisable
   ScanCommand     -> parseo de comandos (online y offline) y tab-completion
   Config          -> lectura de config.yml -> TSV a Rust
   ScanSession     -> lectura en vivo de Bukkit (palette, ChunkSnapshot, entities, tileEntities(false))
-  ScanManager     -> scheduler Bukkit, TPS sampler, dispatch offline, render Adventure/chat
+  ScanManager     -> scheduler Paper/Folia (GlobalRegionScheduler), TPS sampler, dispatch offline, render
   NativeBridge    -> extracción del .so/.dll/.dylib y puente JNI
          |
          v  JNI (catch_unwind en cada punto de entrada)
-libscancore (motor en Rust — 12 módulos, ~75 % SLOC, solo jni + flate2 pure-Rust)
-  native/src/anvil.rs     -> escáner offline paralelo (.mca/.mcc, zlib/gzip/raw, items, health, lag, blocks)
-  native/src/nbt.rs       -> parser binario NBT streaming sin DOM (palette 1.16+, shulkers/bundles 1.21, bloat, Entities+Passengers)
+libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + flate2 + lz4_flex)
+  native/src/anvil.rs     -> escáner offline paralelo (.mca/.mcc, Zlib/GZip/raw/LZ4, playerdata, audit, health, items)
+  native/src/nbt.rs       -> parser binario NBT streaming sin DOM (palette 1.16+, shulkers/bundles, enchants, audit, bloat)
+  native/src/web.rs       -> Panel Web interactivo HTML/Canvas + serializers JSON/CSV de la API
+  native/src/metrics.rs   -> servidor HTTP embebido en Rust (/, /api/*, /metrics, /health, Bearer auth)
   native/src/model.rs     -> modelos y parser de configuración
-  native/src/state.rs     -> sesiones activas, acumulación, cierre offline y formateo de resúmenes
+  native/src/state.rs     -> sesiones activas, cierre offline y formateo de resúmenes
   native/src/scanner.rs   -> escaneo en vivo de bloques, tiles y scoring de lag
   native/src/analysis.rs  -> diffScans, clusters BFS 4-conexo, heatmap 2D
   native/src/history.rs   -> persistencia TSV en disco, recorte y búsqueda por prefijo
   native/src/exporter.rs  -> exportación directa a JSON (incl. containers y findings) y CSV
   native/src/watch.rs     -> evaluación de umbrales, picos por diff y cooldown
   native/src/webhook.rs   -> payload JSON y cliente HTTP/1.1 POST en Rust (std::net)
-  native/src/metrics.rs   -> servidor HTTP embebido en Rust (/metrics y /health)
-  native/src/lib.rs       -> fachada JNI y suite de 77 tests unitarios
+  native/src/lib.rs       -> fachada JNI y suite de 81 tests unitarios
 ```
 
 ## Compilar y probar
@@ -76,13 +84,13 @@ export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
 ./scripts/test-server.sh
 ```
 
-- `./scripts/build.sh` ejecuta los **77 tests unitarios de Rust**, compila
-  `libscancore.so` en release, ejecuta los **33 tests Java (JUnit 5 + Mockito)**
-  y empaqueta `plugin/target/RustScan-0.8.0.jar`.
-- `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21, valida todos
-  los comandos online y offline `.mca` (incl. shulker real 1.21 dentro de cofre
-  y auditoría de salud), los webhooks HTTP enviados por Rust y el scrape en
-  vivo de `/metrics` y `/health` servidos por Rust.
+- `./scripts/build.sh` ejecuta **81 tests unitarios de Rust**, compila
+  `libscancore.so` en release, ejecuta **34 tests Java (JUnit 5 + Mockito)**
+  (**115 tests en total**) y empaqueta `plugin/target/RustScan-0.9.0.jar`.
+- `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21 y valida todos los
+  comandos online/offline, shulker real 1.21, `playerdata/*.dat` + `usercache.json`,
+  auditoría anti-ilegales, salud de chunks, webhooks HTTP, Prometheus `/metrics`,
+  `/health` y la API completa del **Panel Web interactivo**.
 
 ## Resultado verificado
 
@@ -90,44 +98,43 @@ Prueba real en Paper 1.21.11 build 132, Java 21 y Linux x86_64:
 
 | Prueba | Resultado |
 |---|---|
-| **`offline items netherite_ingot all`** | **84 ítems en 2 contenedores (64 en shulker anidada) en 1,089 chunks en 5 ms (~217,800 chunks/s)** |
-| **`items netherite_ingot all --min 10`** | **Filtra hopper de 4 ítems; devuelve solo el cofre (80 ítems, 64 en shulker) en 5 ms** |
+| **`players netherite_ingot`** | **30 ítems en 2 contenedores de `OfflineSteve` (20 en shulker del EnderChest + 10 Inventory) en <1 ms** |
+| **`items netherite_ingot all --players`** | **114 ítems en 4 contenedores (cofre+shulker, hopper, EnderChest, Inventory) en 1,089 chunks en 5 ms (~217,800 chunks/s)** |
+| **`audit 2 --export`** | **3 hallazgos críticos (bedrock, Sharpness 10, totem ×2 en EnderChest) en 25 chunks + 1 jugador en <1 ms** |
 | **`offline health 2 --bloat-kb 20`** | **3 hallazgos (0 corruptos, 1 bloat 34.4 KiB, 2 lag dormido) en 25 chunks en <1 ms** |
 | **`offline blocks diamond_block all --world world,world_nether`** | **8 bloques en 2,178 chunks (8 regiones `.mca`) en 14 ms (~155,571 chunks/s)** |
-| **`offline blocks oak_stairs 2 --y -64:-55`** | **2 bloques (`north`+`south`) en 25 chunks en 1 ms** |
-| **`offline entities 2 --type zombie` y `offline lag 2`** | **25 zombis · 7 tile entities y top lag `[0,0] 30.0` en <1 ms** |
-| `blocks diamond_block 2 --y -64:-55` (online) | 7 bloques en **84 ms** (palette omitió 24/25 chunks) |
-| `watch now` (rondas 1 y 2) | Alerta `lag_threshold` y `lag_threshold_and_spike` (`+7.0` en `[2,1]`) + 2 Webhooks HTTP 204 |
-| `clusters` (Rust BFS) & `heatmap` (Rust 2D) | 2 clusters (`40.0` y `30.0`); grilla 5×5 pico `30.00` en `[0,0]` |
-| `curl /metrics` y `/health` (servidor Rust) | `rustscan_server_tps 20.00`, `rustscan_watch_runs_total 2`, `"engine":"rust"`, `"version":"0.8.0"` |
+| **Panel Web + API JSON (`/`, `/api/*`)** | HTML dashboard + `/api/overview`, `/api/history` (20 scans), `/api/scan/latest`, `.csv`, `/api/clusters/latest` validados |
+| `watch now` + `clusters` + `heatmap` + `diff` | 2 webhooks HTTP 204, 2 clusters (`40.0` y `30.0`), heatmap 5×5, diff `+5 ZOMBIE / +1 HOPPER` |
 | `blocks dirt 8` + `status` / `cancel` | Status 32/289 (11 %), cancelado en 64/289 (449 ms) |
 
 Salida final: `OK: prueba de integración completada.`
 
-## Configuración offline y health (`config.yml`)
+## Configuración destacada (`config.yml`)
 
 ```yaml
+metrics:
+  enabled: false
+  bind: "127.0.0.1"
+  port: 9125
+  path: "/metrics"
+  web-enabled: true        # habilita el Panel Web interactivo en http://bind:port/
+  auth-token: ""           # opcional: exige Authorization: Bearer <token> o ?token=<token>
 offline:
-  threads: 4               # hilos Rust paralelos (1..32, acotado a los núcleos de la CPU)
-  max-radius: 512          # radio máximo numérico en chunks (`all` o sin radio escanea todo el disco)
-  save-before-scan: false  # si es true, ejecuta world.save() antes de leer .mca (también con --save)
+  threads: 4
+  max-radius: 512
+  save-before-scan: false
 health:
-  bloat-kb: 256            # NBT descomprimido por chunk >= 256 KiB -> aviso (2x -> crítico)
-  tile-bloat-kb: 64        # un solo block_entity >= 64 KiB -> crítico (posible book-ban/shulker-ban)
-  entity-threshold: 50     # entidades en chunk descargado -> lag dormido
-  tile-threshold: 32       # tile entities -> lag dormido
-  hopper-threshold: 16     # hoppers -> lag dormido
-  score-threshold: 50.0    # score de lag -> lag dormido
+  bloat-kb: 256
+  tile-bloat-kb: 64
+  entity-threshold: 50
+  tile-threshold: 32
+  hopper-threshold: 16
+  score-threshold: 50.0
+audit:
+  flag-spawn-eggs: true
+  max-potion-amplifier: 4
+  banned-items: [minecraft:bedrock, minecraft:command_block, minecraft:barrier, ...]
 ```
-
-## Permisos
-
-- `rustscan.use` — acceso básico, `status`, `history`, `diff`, `clusters`, `heatmap`.
-- `rustscan.scan` — ejecutar escaneos online y offline (`blocks`, `entities`, `lag`, `items`, `health`).
-- `rustscan.export` — exportar JSON/CSV.
-- `rustscan.cancel` — cancelar escaneos.
-- `rustscan.alerts` — recibir alertas automáticas de lag en chat.
-- `rustscan.admin` — `watch`, `metrics` y `reload`.
 
 ## CI multiplataforma
 

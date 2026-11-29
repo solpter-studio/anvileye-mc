@@ -63,6 +63,10 @@ impl HistoryStore {
         self.entries.last()
     }
 
+    pub fn all_entries(&self) -> &[ScanRecord] {
+        &self.entries
+    }
+
     pub fn find(&self, id_or_prefix: &str) -> Option<&ScanRecord> {
         let needle = id_or_prefix.trim().to_ascii_lowercase();
         if needle.is_empty() {

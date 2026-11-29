@@ -391,7 +391,7 @@ class ScanCommandTest {
 
             // /rscan offline sin subcomando muestra uso
             offlineCmd.onCommand(op, bukkitCmd, "rscan", new String[]{"offline"});
-            verify(op).sendMessage(contains("Uso: /rscan offline <blocks|entities|lag|items|health>"));
+            verify(op).sendMessage(contains("Uso: /rscan offline <blocks|entities|lag|items|players|health|audit>"));
 
             // 1. /rscan offline blocks minecraft:stone all --save --export
             offlineCmd.onCommand(op, bukkitCmd, "rscan",
@@ -419,14 +419,62 @@ class ScanCommandTest {
         verify(op).sendMessage("§7Radio máximo offline permitido: 512. Se usará 512.");
 
         // Tab-complete para offline
-        assertEquals(List.of("blocks", "entities", "health", "items", "lag"),
+        assertEquals(List.of("audit", "blocks", "entities", "health", "items", "lag", "players"),
                 command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"offline", ""}));
         assertEquals(List.of("all"),
                 command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"offline", "lag", "a"}));
         assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"items", "minecraft:diamond", "--"})
                 .contains("--min"));
+        assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"items", "minecraft:diamond", "--"})
+                .contains("--players"));
         assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"health", "all", "--"})
                 .contains("--bloat-kb"));
+        assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"audit", "all", "--"})
+                .contains("--no-players"));
+    }
+
+    @Test
+    void playersAuditWebAndIncludePlayersFlagsBuildExpectedRequests() {
+        CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
+
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+        when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
+
+        ArgumentCaptor<String> reqCap = ArgumentCaptor.forClass(String.class);
+        when(manager.startOffline(eq(op), reqCap.capture(), anyList(), anyString())).thenReturn(true);
+
+        ScanCommand cmd = new ScanCommand(
+                plugin,
+                () -> List.of("minecraft:stone"),
+                () -> List.of("minecraft:netherite_ingot"),
+                m -> mock(org.bukkit.block.data.BlockData.class),
+                m -> true,
+                m -> true);
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
+            bukkit.when(Bukkit::getWorldContainer).thenReturn(new java.io.File("/tmp/server-root"));
+
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"web"});
+            verify(manager).metrics(op);
+
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"players", "diamond", "--min", "5"});
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items", "diamond", "all", "--players"});
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"audit", "all"});
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"audit", "2", "--no-players"});
+        }
+
+        List<String> reqs = reqCap.getAllValues();
+        assertEquals(4, reqs.size());
+        assertTrue(reqs.get(0).contains("mode\tplayers\n") && reqs.get(0).contains("include_players\ttrue\n"));
+        assertTrue(reqs.get(0).contains("server_dir\t/tmp/server-root\n"));
+        assertTrue(reqs.get(1).contains("mode\titems\n") && reqs.get(1).contains("include_players\ttrue\n"));
+        assertTrue(reqs.get(2).contains("mode\taudit\n") && reqs.get(2).contains("include_players\ttrue\n"));
+        assertTrue(reqs.get(3).contains("mode\taudit\n") && !reqs.get(3).contains("include_players\ttrue\n"));
+        assertFalse(ScanManager.isFolia());
     }
 
     @Test

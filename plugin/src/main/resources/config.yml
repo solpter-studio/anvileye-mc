@@ -33,6 +33,8 @@ metrics:
   bind: "127.0.0.1"
   port: 9125
   path: "/metrics"
+  web-enabled: true
+  auth-token: ""
 export:
   directory: exports
 offline:
@@ -46,3 +48,20 @@ health:
   tile-threshold: 32
   hopper-threshold: 16
   score-threshold: 50.0
+audit:
+  flag-spawn-eggs: true
+  max-potion-amplifier: 4
+  banned-items:
+    - minecraft:bedrock
+    - minecraft:command_block
+    - minecraft:chain_command_block
+    - minecraft:repeating_command_block
+    - minecraft:command_block_minecart
+    - minecraft:barrier
+    - minecraft:structure_block
+    - minecraft:structure_void
+    - minecraft:jigsaw
+    - minecraft:debug_stick
+    - minecraft:light
+    - minecraft:spawner
+    - minecraft:end_portal_frame

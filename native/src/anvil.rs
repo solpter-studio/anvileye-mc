@@ -1,5 +1,6 @@
 use crate::model::{
-    ChunkRecord, ContainerHit, EngineConfig, HealthFinding, HealthSummary, NearestBlock, ScanRecord,
+    AuditSummary, ChunkRecord, ContainerHit, EngineConfig, HealthFinding, HealthSummary,
+    NearestBlock, ScanRecord,
 };
 use crate::nbt;
 use flate2::read::{GzDecoder, ZlibDecoder};
@@ -31,6 +32,8 @@ pub struct OfflineRequest {
     pub y_max: i32,
     pub min_count: i64,
     pub bloat_kb_override: Option<u64>,
+    pub include_players: bool,
+    pub server_dir: Option<PathBuf>,
     pub auto_export: bool,
     pub worlds: Vec<(String, PathBuf)>,
 }
@@ -51,6 +54,8 @@ impl OfflineRequest {
         let mut y_max: i32 = 320;
         let mut min_count: i64 = 1;
         let mut bloat_kb_override: Option<u64> = None;
+        let mut include_players = false;
+        let mut server_dir: Option<PathBuf> = None;
         let mut auto_export = false;
         let mut worlds = Vec::new();
 
@@ -124,6 +129,13 @@ impl OfflineRequest {
                         .map_err(|_| format!("bloat_kb inválido: {}", p[1]))?;
                     bloat_kb_override = Some(kb.max(1));
                 }
+                "include_players" if p.len() >= 2 => include_players = p[1].trim() == "true",
+                "server_dir" if p.len() >= 2 => {
+                    let s = p[1].trim();
+                    if !s.is_empty() {
+                        server_dir = Some(PathBuf::from(s));
+                    }
+                }
                 "auto_export" if p.len() >= 2 => auto_export = p[1].trim() == "true",
                 "world" if p.len() >= 3 => {
                     let name = p[1].trim().to_string();
@@ -136,10 +148,13 @@ impl OfflineRequest {
             }
         }
 
-        if !matches!(mode.as_str(), "blocks" | "entities" | "lag" | "items" | "health") {
+        if !matches!(
+            mode.as_str(),
+            "blocks" | "entities" | "lag" | "items" | "health" | "players" | "audit"
+        ) {
             return Err(format!("modo offline inválido: {mode}"));
         }
-        if matches!(mode.as_str(), "blocks" | "items") && targets.is_empty() {
+        if matches!(mode.as_str(), "blocks" | "items" | "players") && targets.is_empty() {
             return Err(format!(
                 "el escaneo offline de {mode} requiere al menos un objetivo"
             ));
@@ -152,11 +167,12 @@ impl OfflineRequest {
         }
         if target_label.is_empty() {
             target_label = match mode.as_str() {
-                "blocks" | "items" => targets.join(","),
+                "blocks" | "items" | "players" => targets.join(","),
                 "entities" => entity_filter
                     .clone()
                     .unwrap_or_else(|| "all".to_string()),
                 "health" => "health".to_string(),
+                "audit" => "audit".to_string(),
                 _ => "lag".to_string(),
             };
         }
@@ -176,6 +192,8 @@ impl OfflineRequest {
             y_max,
             min_count,
             bloat_kb_override,
+            include_players,
+            server_dir,
             auto_export,
             worlds,
         })
@@ -191,7 +209,9 @@ pub struct OfflineOutcome {
     pub cancelled: bool,
     pub auto_export: bool,
     pub min_count: i64,
+    pub players_scanned: i32,
     pub health_summary: Option<HealthSummary>,
+    pub audit_summary: Option<AuditSummary>,
 }
 
 pub struct OfflineProgress {
@@ -330,6 +350,8 @@ struct WorkerAcc {
     containers: Vec<ContainerHit>,
     findings: Vec<HealthFinding>,
     health: HealthSummary,
+    audit: AuditSummary,
+    players_scanned: i32,
 }
 
 impl WorkerAcc {
@@ -403,17 +425,42 @@ impl WorkerAcc {
         self.health.dormant_lag_count += other.health.dormant_lag_count;
         self.health.critical_count += other.health.critical_count;
         self.health.warn_count += other.health.warn_count;
+        self.audit.banned_count += other.audit.banned_count;
+        self.audit.enchant_count += other.audit.enchant_count;
+        self.audit.stack_count += other.audit.stack_count;
+        self.audit.potion_count += other.audit.potion_count;
+        self.audit.critical_count += other.audit.critical_count;
+        self.audit.warn_count += other.audit.warn_count;
+        self.audit.players_scanned += other.audit.players_scanned;
+        self.players_scanned += other.players_scanned;
     }
 }
 
-/// Ejecuta un escaneo offline paralelo sobre archivos Anvil `.mca` sin tocar Bukkit.
+/// Ejecuta un escaneo offline paralelo sobre archivos Anvil `.mca` y `playerdata/*.dat`.
 pub fn run_offline_scan(
     req: &OfflineRequest,
     cfg: &EngineConfig,
     scan_id: String,
 ) -> Result<OfflineOutcome, String> {
     let start = Instant::now();
-    let jobs = discover_region_jobs(req)?;
+    let jobs = if req.mode == "players" {
+        Vec::new()
+    } else {
+        discover_region_jobs(req)?
+    };
+    let scan_players = req.mode == "players"
+        || (req.mode == "items" && req.include_players)
+        || (req.mode == "audit" && req.include_players);
+    let player_files = if scan_players {
+        discover_player_files(req)
+    } else {
+        Vec::new()
+    };
+    let usercache = if !player_files.is_empty() {
+        load_usercache(req)
+    } else {
+        BTreeMap::new()
+    };
 
     let progress = Arc::new(OfflineProgress {
         mode: req.mode.clone(),
@@ -439,18 +486,20 @@ pub fn run_offline_scan(
     let hw = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let threads_used = cfg
-        .offline_threads
-        .clamp(1, hw.max(1))
-        .min(jobs.len().max(1));
+    let work_count = jobs.len().max(player_files.len()).max(1);
+    let threads_used = cfg.offline_threads.clamp(1, hw.max(1)).min(work_count);
 
     let next_job = AtomicUsize::new(0);
+    let next_player = AtomicUsize::new(0);
     let merged = Mutex::new(WorkerAcc::default());
 
     std::thread::scope(|scope| {
         for _ in 0..threads_used {
             let jobs_ref = &jobs;
+            let players_ref = &player_files;
+            let cache_ref = &usercache;
             let next_ref = &next_job;
+            let next_p_ref = &next_player;
             let prog_ref = &progress;
             let merged_ref = &merged;
             scope.spawn(move || {
@@ -465,6 +514,16 @@ pub fn run_offline_scan(
                     }
                     process_region(&jobs_ref[idx], req, cfg, prog_ref, &mut local);
                     prog_ref.regions_done.fetch_add(1, Ordering::Relaxed);
+                }
+                loop {
+                    if prog_ref.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let pidx = next_p_ref.fetch_add(1, Ordering::Relaxed);
+                    if pidx >= players_ref.len() {
+                        break;
+                    }
+                    process_player_file(&players_ref[pidx], cache_ref, req, cfg, &mut local);
                 }
                 if let Ok(mut total) = merged_ref.lock() {
                     total.merge(local);
@@ -485,6 +544,7 @@ pub fn run_offline_scan(
             .cmp(&a.count)
             .then(b.nested_count.cmp(&a.nested_count))
             .then(a.world.cmp(&b.world))
+            .then(a.kind.cmp(&b.kind))
             .then(a.x.cmp(&b.x))
             .then(a.y.cmp(&b.y))
             .then(a.z.cmp(&b.z))
@@ -502,17 +562,25 @@ pub fn run_offline_scan(
             .then(a.cx.cmp(&b.cx))
             .then(a.cz.cmp(&b.cz))
             .then(a.category.cmp(&b.category))
+            .then(a.detail.cmp(&b.detail))
     });
 
     let total_entities: i64 = acc.entity_totals.values().sum();
     let result_total = match req.mode.as_str() {
-        "blocks" | "items" => acc.total_blocks,
-        "health" => acc.findings.len() as i64,
+        "blocks" | "items" | "players" => acc.total_blocks,
+        "health" | "audit" => acc.findings.len() as i64,
         _ => total_entities,
     };
 
     let health_summary = if req.mode == "health" {
         Some(acc.health)
+    } else {
+        None
+    };
+    let audit_summary = if req.mode == "audit" {
+        let mut s = acc.audit;
+        s.players_scanned = acc.players_scanned;
+        Some(s)
     } else {
         None
     };
@@ -548,7 +616,9 @@ pub fn run_offline_scan(
         cancelled,
         auto_export: req.auto_export,
         min_count: req.min_count,
+        players_scanned: acc.players_scanned,
         health_summary,
+        audit_summary,
     })
 }
 
@@ -612,6 +682,10 @@ fn process_region(
         }
         "health" => {
             process_region_health(job, &region_dir, &region_file, req, cfg, prog, acc);
+            return;
+        }
+        "audit" => {
+            process_region_audit(job, &region_dir, &region_file, req, cfg, prog, acc);
             return;
         }
         _ => {}
@@ -1291,10 +1365,421 @@ fn decompress_payload(ctype: u8, payload: &[u8], out: &mut Vec<u8>) -> Result<()
             }
             out.extend_from_slice(payload);
         }
+        4 => {
+            decompress_lz4(payload, out)?;
+        }
         other => return Err(format!("compresión no soportada: {other}")),
     }
     if out.len() > MAX_DECOMPRESSED_BYTES {
         return Err("chunk descomprimido excede el límite de seguridad".to_string());
     }
     Ok(())
+}
+
+/// Descomprime payloads LZ4 de Minecraft 1.20.5+ (`ctype = 4`):
+/// soporta tanto el formato nativo `LZ4Block` (lz4-java `LZ4BlockInputStream`)
+/// como LZ4 Frame estándar (`0x184D2204`).
+pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
+    if payload.starts_with(b"LZ4Block") {
+        let mut pos = 0usize;
+        while pos < payload.len() {
+            if pos + 21 > payload.len() {
+                return Err("cabecera LZ4Block truncada".to_string());
+            }
+            if &payload[pos..pos + 8] != b"LZ4Block" {
+                return Err("magic LZ4Block inválido".to_string());
+            }
+            let token = payload[pos + 8];
+            let method = token & 0xF0;
+            let comp_len = u32::from_le_bytes([
+                payload[pos + 9],
+                payload[pos + 10],
+                payload[pos + 11],
+                payload[pos + 12],
+            ]) as usize;
+            let decomp_len = u32::from_le_bytes([
+                payload[pos + 13],
+                payload[pos + 14],
+                payload[pos + 15],
+                payload[pos + 16],
+            ]) as usize;
+            // bytes 17..21 = checksum XXHash32 (28 bits)
+            pos += 21;
+
+            if decomp_len == 0 && comp_len == 0 {
+                break;
+            }
+            if out.len().saturating_add(decomp_len) > MAX_DECOMPRESSED_BYTES {
+                return Err("chunk LZ4 excede el límite de seguridad".to_string());
+            }
+            let end = pos
+                .checked_add(comp_len)
+                .ok_or_else(|| "overflow longitud LZ4Block".to_string())?;
+            if end > payload.len() {
+                return Err("bloque LZ4Block truncado".to_string());
+            }
+            let block = &payload[pos..end];
+            pos = end;
+
+            match method {
+                0x10 => {
+                    if block.len() != decomp_len {
+                        return Err("bloque LZ4Block raw con longitud inconsistente".to_string());
+                    }
+                    out.extend_from_slice(block);
+                }
+                0x20 => {
+                    let dec = lz4_flex::block::decompress(block, decomp_len)
+                        .map_err(|e| format!("bloque LZ4Block inválido: {e}"))?;
+                    if dec.len() != decomp_len {
+                        return Err("tamaño descomprimido LZ4Block inesperado".to_string());
+                    }
+                    out.extend_from_slice(&dec);
+                }
+                other => return Err(format!("método LZ4Block desconocido: 0x{other:02x}")),
+            }
+        }
+        return Ok(());
+    }
+
+    if payload.len() >= 4 && payload[0..4] == [0x04, 0x22, 0x4D, 0x18] {
+        let mut dec = lz4_flex::frame::FrameDecoder::new(payload)
+            .take((MAX_DECOMPRESSED_BYTES as u64) + 1);
+        dec.read_to_end(out)
+            .map_err(|e| format!("LZ4 frame inválido: {e}"))?;
+        return Ok(());
+    }
+
+    Err("formato LZ4 no reconocido".to_string())
+}
+
+// ============================================================================
+// Escaneo offline de playerdata/*.dat (Inventory + EnderChest) y usercache.json
+// ============================================================================
+
+struct PlayerFileJob {
+    uuid: String,
+    path: PathBuf,
+    default_world: String,
+}
+
+fn discover_player_files(req: &OfflineRequest) -> Vec<PlayerFileJob> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (world_name, world_path) in &req.worlds {
+        let pdir = world_path.join("playerdata");
+        let Ok(entries) = fs::read_dir(&pdir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".dat") || name.ends_with("_old.dat") {
+                continue;
+            }
+            let uuid = name.trim_end_matches(".dat").to_ascii_lowercase();
+            if uuid.is_empty() || !seen.insert(uuid.clone()) {
+                continue;
+            }
+            out.push(PlayerFileJob {
+                uuid,
+                path,
+                default_world: world_name.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.uuid.cmp(&b.uuid));
+    out
+}
+
+fn load_usercache(req: &OfflineRequest) -> BTreeMap<String, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(sd) = &req.server_dir {
+        candidates.push(sd.join("usercache.json"));
+    }
+    for (_, wp) in &req.worlds {
+        if let Some(parent) = wp.parent() {
+            candidates.push(parent.join("usercache.json"));
+        }
+    }
+    for path in candidates {
+        if let Ok(text) = fs::read_to_string(&path) {
+            let map = parse_usercache_json(&text);
+            if !map.is_empty() {
+                return map;
+            }
+        }
+    }
+    BTreeMap::new()
+}
+
+/// Parser JSON mínimo sin dependencias para `usercache.json` de Paper/Spigot.
+pub fn parse_usercache_json(text: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for obj in text.split('{').skip(1) {
+        let body = obj.split('}').next().unwrap_or(obj);
+        let name = extract_json_str(body, "name");
+        let uuid = extract_json_str(body, "uuid");
+        if let (Some(n), Some(u)) = (name, uuid) {
+            if !n.is_empty() && !u.is_empty() {
+                map.insert(u.to_ascii_lowercase(), n);
+            }
+        }
+    }
+    map
+}
+
+fn extract_json_str(body: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = body.find(&needle)?;
+    let rest = &body[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with('"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in after[1..].chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn decompress_dat(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        let mut out = Vec::new();
+        let mut dec = GzDecoder::new(raw).take((MAX_DECOMPRESSED_BYTES as u64) + 1);
+        dec.read_to_end(&mut out)
+            .map_err(|e| format!("playerdata gzip inválido: {e}"))?;
+        if out.len() > MAX_DECOMPRESSED_BYTES {
+            return Err("playerdata excede límite".to_string());
+        }
+        Ok(out)
+    } else {
+        Ok(raw.to_vec())
+    }
+}
+
+fn map_dimension_to_world(dim: &str, default_world: &str) -> String {
+    match dim {
+        "minecraft:the_nether" => format!("{default_world}_nether"),
+        "minecraft:the_end" => format!("{default_world}_the_end"),
+        _ => default_world.to_string(),
+    }
+}
+
+fn process_player_file(
+    job: &PlayerFileJob,
+    usercache: &BTreeMap<String, String>,
+    req: &OfflineRequest,
+    cfg: &EngineConfig,
+    acc: &mut WorkerAcc,
+) {
+    let Ok(raw) = fs::read(&job.path) else {
+        return;
+    };
+    let Ok(nbt_bytes) = decompress_dat(&raw) else {
+        acc.corrupt_chunks += 1;
+        return;
+    };
+    let player_label = usercache
+        .get(&job.uuid)
+        .cloned()
+        .unwrap_or_else(|| job.uuid.clone());
+
+    if req.mode == "audit" {
+        let rules = nbt::AuditRules {
+            banned_items: &cfg.audit_banned_items,
+            flag_spawn_eggs: cfg.audit_flag_spawn_eggs,
+            max_potion_amplifier: cfg.audit_max_potion_amplifier,
+        };
+        let Ok(res) = nbt::parse_player_audit(&nbt_bytes, &player_label, &rules) else {
+            acc.corrupt_chunks += 1;
+            return;
+        };
+        acc.players_scanned += 1;
+        let world = map_dimension_to_world(&res.dimension, &job.default_world);
+        let cx = res.x.div_euclid(16);
+        let cz = res.z.div_euclid(16);
+        for issue in res.issues {
+            record_audit_issue(&world, cx, cz, issue, acc);
+        }
+        return;
+    }
+
+    let Ok(res) = nbt::parse_player_items(&nbt_bytes, &req.targets) else {
+        acc.corrupt_chunks += 1;
+        return;
+    };
+    acc.players_scanned += 1;
+    let world = map_dimension_to_world(&res.dimension, &job.default_world);
+    let cx = res.x.div_euclid(16);
+    let cz = res.z.div_euclid(16);
+
+    for (slot_name, count, nested) in [
+        ("Inventory", res.inv_count, res.inv_nested),
+        ("EnderChest", res.ender_count, res.ender_nested),
+    ] {
+        if count >= req.min_count {
+            acc.total_blocks += count;
+            let rec = acc
+                .chunks
+                .entry((world.clone(), cx, cz))
+                .or_insert_with(|| ChunkRecord {
+                    world: world.clone(),
+                    x: cx,
+                    z: cz,
+                    ..Default::default()
+                });
+            rec.count += count;
+            acc.containers.push(ContainerHit {
+                world: world.clone(),
+                cx,
+                cz,
+                x: res.x,
+                y: res.y,
+                z: res.z,
+                kind: format!("PLAYER:{player_label}:{slot_name}"),
+                count,
+                nested_count: nested,
+            });
+        }
+    }
+}
+
+fn process_region_audit(
+    job: &RegionJob,
+    region_dir: &Path,
+    region_file: &Path,
+    req: &OfflineRequest,
+    cfg: &EngineConfig,
+    prog: &OfflineProgress,
+    acc: &mut WorkerAcc,
+) {
+    let rules = nbt::AuditRules {
+        banned_items: &cfg.audit_banned_items,
+        flag_spawn_eggs: cfg.audit_flag_spawn_eggs,
+        max_potion_amplifier: cfg.audit_max_potion_amplifier,
+    };
+    let mut seen_chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
+
+    if region_file.is_file() {
+        if let Ok(bytes) = fs::read(region_file) {
+            acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                seen_chunks.insert((cx, cz));
+                let issues = nbt::parse_chunk_block_entity_audit(nbt_bytes, &rules)?;
+                for issue in issues {
+                    record_audit_issue(&job.world, cx, cz, issue, acc);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    let entities_dir = job.dim_dir.join("entities");
+    let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
+    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
+        if let Ok(bytes) = fs::read(&entities_file) {
+            acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                seen_chunks.insert((cx, cz));
+                let issues = nbt::parse_chunk_entity_audit(nbt_bytes, &rules)?;
+                for issue in issues {
+                    record_audit_issue(&job.world, cx, cz, issue, acc);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    for &(cx, cz) in &seen_chunks {
+        acc.chunks
+            .entry((job.world.clone(), cx, cz))
+            .or_insert_with(|| ChunkRecord {
+                world: job.world.clone(),
+                x: cx,
+                z: cz,
+                ..Default::default()
+            });
+    }
+    let unique = seen_chunks.len() as i32;
+    acc.chunks_scanned += unique;
+    prog.chunks_scanned.fetch_add(unique, Ordering::Relaxed);
+}
+
+fn record_audit_issue(
+    world: &str,
+    cx: i32,
+    cz: i32,
+    issue: nbt::RawAuditIssue,
+    acc: &mut WorkerAcc,
+) {
+    let risk = match issue.category {
+        "banned_item" => {
+            acc.audit.banned_count += 1;
+            200.0
+        }
+        "illegal_enchant" => {
+            acc.audit.enchant_count += 1;
+            if issue.severity == "CRITICAL" {
+                180.0
+            } else {
+                80.0
+            }
+        }
+        "illegal_stack" => {
+            acc.audit.stack_count += 1;
+            160.0
+        }
+        "illegal_potion" => {
+            acc.audit.potion_count += 1;
+            190.0
+        }
+        _ => 100.0,
+    };
+    if issue.severity == "CRITICAL" {
+        acc.audit.critical_count += 1;
+    } else {
+        acc.audit.warn_count += 1;
+    }
+
+    let rec = acc
+        .chunks
+        .entry((world.to_string(), cx, cz))
+        .or_insert_with(|| ChunkRecord {
+            world: world.to_string(),
+            x: cx,
+            z: cz,
+            ..Default::default()
+        });
+    rec.score += risk;
+    rec.count += 1;
+
+    acc.findings.push(HealthFinding {
+        severity: issue.severity.to_string(),
+        category: issue.category.to_string(),
+        world: world.to_string(),
+        cx,
+        cz,
+        x: Some(issue.x),
+        y: Some(issue.y),
+        z: Some(issue.z),
+        nbt_bytes: 0,
+        risk_score: risk,
+        detail: issue.detail,
+    });
 }

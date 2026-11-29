@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-export PATH="$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.cargo/bin:/opt/maven/bin:$PATH"
 if [[ -d /usr/lib/jvm/temurin-21-jdk-amd64 ]]; then
     export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
     export PATH="$JAVA_HOME/bin:$PATH"
@@ -31,4 +31,4 @@ echo "[3/3] Tests Java (JUnit) y empaquetado del plugin..."
 cd "$ROOT/plugin"
 mvn -q clean package
 
-echo "JAR generado: $ROOT/plugin/target/RustScan-0.8.0.jar"
+echo "JAR generado: $ROOT/plugin/target/RustScan-0.9.0.jar"

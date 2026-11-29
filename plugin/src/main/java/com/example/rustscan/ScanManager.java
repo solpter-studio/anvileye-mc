@@ -31,6 +31,8 @@ import java.util.function.Supplier;
 /** Coordinador fino de Bukkit: delega estado, análisis, métricas y alertas a Rust. */
 public final class ScanManager {
 
+    private static final boolean FOLIA = detectFolia();
+
     private final RustScanPlugin plugin;
     private final ExecutorService worker;
     private final HttpClient tlsClient;
@@ -38,10 +40,41 @@ public final class ScanManager {
     private Config config;
     private ScanSession active;
     private volatile boolean offlineActive;
-    private BukkitTask scanTask;
-    private BukkitTask samplerTask;
-    private BukkitTask watchTask;
+    private Runnable scanCancel;
+    private Runnable samplerCancel;
+    private Runnable watchCancel;
     private boolean watchEnabled;
+
+    private static boolean detectFolia() {
+        try {
+            Class.forName("io.papermc.paper.threadedregions.RegionizedServer");
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    public static boolean isFolia() {
+        return FOLIA;
+    }
+
+    private void runOnMain(Runnable task) {
+        if (FOLIA) {
+            Bukkit.getGlobalRegionScheduler().run(plugin, ignored -> task.run());
+        } else {
+            Bukkit.getScheduler().runTask(plugin, task);
+        }
+    }
+
+    private Runnable runTimer(Runnable task, long delayTicks, long periodTicks) {
+        if (FOLIA) {
+            var scheduled = Bukkit.getGlobalRegionScheduler()
+                    .runAtFixedRate(plugin, ignored -> task.run(), Math.max(1L, delayTicks), Math.max(1L, periodTicks));
+            return scheduled::cancel;
+        }
+        BukkitTask bt = Bukkit.getScheduler().runTaskTimer(plugin, task, delayTicks, periodTicks);
+        return bt::cancel;
+    }
 
     public ScanManager(RustScanPlugin plugin) {
         this.plugin = plugin;
@@ -60,7 +93,7 @@ public final class ScanManager {
                 config.toNativeTsv());
         renderNativeOutput(Bukkit.getConsoleSender(), initOut);
 
-        this.samplerTask = Bukkit.getScheduler().runTaskTimer(plugin, this::sampleServer, 1L, 20L);
+        this.samplerCancel = runTimer(this::sampleServer, 1L, 20L);
         if (watchEnabled) scheduleWatch();
     }
 
@@ -85,7 +118,7 @@ public final class ScanManager {
         if (active != null || offlineActive) return false;
         active = session;
         session.start();
-        scanTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        scanCancel = runTimer(this::tick, 1L, 1L);
         return true;
     }
 
@@ -96,9 +129,11 @@ public final class ScanManager {
             String startMessage) {
         if (active != null || offlineActive) return false;
         offlineActive = true;
-        if (worldsToSave != null) {
+        if (worldsToSave != null && !FOLIA) {
             for (World w : worldsToSave) {
-                w.save();
+                try {
+                    w.save();
+                } catch (UnsupportedOperationException ignored) {}
             }
         }
         sender.sendMessage(startMessage);
@@ -113,7 +148,7 @@ public final class ScanManager {
                     offlineActive = false;
                 }
                 String finalOut = out;
-                Bukkit.getScheduler().runTask(plugin, () -> renderNativeOutput(sender, finalOut));
+                runOnMain(() -> renderNativeOutput(sender, finalOut));
             });
         } catch (Throwable t) {
             offlineActive = false;
@@ -177,7 +212,7 @@ public final class ScanManager {
     public void runNative(CommandSender sender, Supplier<String> call) {
         worker.execute(() -> {
             String out = call.get();
-            Bukkit.getScheduler().runTask(plugin, () -> renderNativeOutput(sender, out));
+            runOnMain(() -> renderNativeOutput(sender, out));
         });
     }
 
@@ -214,7 +249,7 @@ public final class ScanManager {
         String w = worldFilter == null ? "" : worldFilter;
         worker.execute(() -> {
             String out = NativeBridge.getHeatmap(id, w);
-            Bukkit.getScheduler().runTask(plugin, () -> renderHeatmap(sender, out));
+            runOnMain(() -> renderHeatmap(sender, out));
         });
     }
 
@@ -282,9 +317,9 @@ public final class ScanManager {
     public void shutdown() {
         cancelWatchTask();
         cancelScanTask();
-        if (samplerTask != null) {
-            samplerTask.cancel();
-            samplerTask = null;
+        if (samplerCancel != null) {
+            samplerCancel.run();
+            samplerCancel = null;
         }
         if (active != null) {
             active.cancel();
@@ -455,7 +490,7 @@ public final class ScanManager {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "RustScan/0.8.0")
+                    .header("User-Agent", "RustScan/0.9.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             tlsClient.sendAsync(req, HttpResponse.BodyHandlers.discarding())
@@ -470,14 +505,14 @@ public final class ScanManager {
 
     private void scheduleWatch() {
         long ticks = config.watchIntervalSeconds * 20L;
-        watchTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> triggerWatch(null, false), ticks, ticks);
+        watchCancel = runTimer(() -> triggerWatch(null, false), ticks, ticks);
     }
 
     private void cancelScanTask() {
-        if (scanTask != null) { scanTask.cancel(); scanTask = null; }
+        if (scanCancel != null) { scanCancel.run(); scanCancel = null; }
     }
 
     private void cancelWatchTask() {
-        if (watchTask != null) { watchTask.cancel(); watchTask = null; }
+        if (watchCancel != null) { watchCancel.run(); watchCancel = null; }
     }
 }

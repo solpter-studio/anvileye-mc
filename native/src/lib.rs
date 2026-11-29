@@ -8,6 +8,7 @@ mod nbt;
 mod scanner;
 mod state;
 mod watch;
+mod web;
 mod webhook;
 
 use jni::objects::{JClass, JIntArray, JString};

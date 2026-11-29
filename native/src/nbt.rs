@@ -86,6 +86,11 @@ impl<'a> NbtReader<'a> {
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
+    fn read_i16(&mut self) -> Result<i16, String> {
+        let b = self.take(2)?;
+        Ok(i16::from_be_bytes([b[0], b[1]]))
+    }
+
     fn read_i32(&mut self) -> Result<i32, String> {
         let b = self.take(4)?;
         Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
@@ -1139,4 +1144,911 @@ fn scan_legacy_item_tag(
             _ => r.skip_tag(nt, depth + 1)?,
         }
     }
+}
+
+// ============================================================================
+// Escaneo de playerdata/<uuid>.dat (Inventory, EnderItems, equipment)
+// ============================================================================
+
+#[derive(Debug, Default)]
+pub struct PlayerItemsResult {
+    pub dimension: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub inv_count: i64,
+    pub inv_nested: i64,
+    pub ender_count: i64,
+    pub ender_nested: i64,
+}
+
+pub fn parse_player_items(
+    data: &[u8],
+    targets: &[String],
+) -> Result<PlayerItemsResult, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut out = PlayerItemsResult::default();
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("Dimension", TAG_STRING) => out.dimension = r.read_str()?.to_string(),
+            ("Pos", TAG_LIST) => {
+                let pt = r.read_u8()?;
+                let plen = r.read_i32()?;
+                if pt == TAG_DOUBLE && plen == 3 {
+                    let px = r.read_f64()?;
+                    let py = r.read_f64()?;
+                    let pz = r.read_f64()?;
+                    out.x = px.floor() as i32;
+                    out.y = py.floor() as i32;
+                    out.z = pz.floor() as i32;
+                } else if plen > 0 {
+                    for _ in 0..(plen as usize) {
+                        r.skip_tag(pt, 2)?;
+                    }
+                }
+            }
+            ("Inventory", TAG_LIST) => {
+                let (d, n) = scan_item_list(&mut r, targets, false, 2)?;
+                out.inv_count += d + n;
+                out.inv_nested += n;
+            }
+            ("EnderItems", TAG_LIST) => {
+                let (d, n) = scan_item_list(&mut r, targets, false, 2)?;
+                out.ender_count += d + n;
+                out.ender_nested += n;
+            }
+            ("equipment", TAG_COMPOUND) => {
+                loop {
+                    let st = r.read_u8()?;
+                    if st == TAG_END {
+                        break;
+                    }
+                    let _slot = r.read_str()?;
+                    if st == TAG_COMPOUND {
+                        let (d, n) = scan_item_stack(&mut r, targets, false, 3)?;
+                        out.inv_count += d + n;
+                        out.inv_nested += n;
+                    } else {
+                        r.skip_tag(st, 3)?;
+                    }
+                }
+            }
+            _ => r.skip_tag(nt, 1)?,
+        }
+    }
+    Ok(out)
+}
+
+// ============================================================================
+// Auditoría de ítems ilegales, stacks imposibles y encantamientos fuera de rango
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct AuditRules<'a> {
+    pub banned_items: &'a [String],
+    pub flag_spawn_eggs: bool,
+    pub max_potion_amplifier: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawAuditIssue {
+    pub severity: &'static str,
+    pub category: &'static str,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub detail: String,
+}
+
+#[derive(Debug, Default)]
+pub struct PlayerAuditResult {
+    pub dimension: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub issues: Vec<RawAuditIssue>,
+}
+
+pub fn parse_chunk_block_entity_audit(
+    data: &[u8],
+    rules: &AuditRules<'_>,
+) -> Result<Vec<RawAuditIssue>, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut out = Vec::new();
+    scan_be_audit_compound(&mut r, rules, &mut out, 0)?;
+    Ok(out)
+}
+
+fn scan_be_audit_compound(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    out: &mut Vec<RawAuditIssue>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("block_entities" | "TileEntities", TAG_LIST) => {
+                let elem_type = r.read_u8()?;
+                let len = r.read_i32()?;
+                if len <= 0 {
+                    continue;
+                }
+                if elem_type != TAG_COMPOUND {
+                    for _ in 0..(len as usize) {
+                        r.skip_tag(elem_type, depth + 1)?;
+                    }
+                    continue;
+                }
+                for _ in 0..(len as usize) {
+                    let mut kind = String::new();
+                    let mut x = 0i32;
+                    let mut y = 0i32;
+                    let mut z = 0i32;
+                    let mut local: Vec<(&'static str, &'static str, String)> = Vec::new();
+                    loop {
+                        let bt = r.read_u8()?;
+                        if bt == TAG_END {
+                            break;
+                        }
+                        let bname = r.read_str()?;
+                        match (bname, bt) {
+                            ("id", TAG_STRING) => kind = normalize_tile_id(r.read_str()?),
+                            ("x", TAG_INT) => x = r.read_i32()?,
+                            ("y", TAG_INT) => y = r.read_i32()?,
+                            ("z", TAG_INT) => z = r.read_i32()?,
+                            ("Items", TAG_LIST) => {
+                                audit_item_list(r, rules, false, &mut local, depth + 2)?;
+                            }
+                            ("item" | "RecordItem" | "Book", TAG_COMPOUND) => {
+                                audit_item_stack(r, rules, false, &mut local, depth + 2)?;
+                            }
+                            _ => r.skip_tag(bt, depth + 2)?,
+                        }
+                    }
+                    let ckind = if kind.is_empty() {
+                        "CONTAINER".to_string()
+                    } else {
+                        kind
+                    };
+                    for (sev, cat, det) in local {
+                        out.push(RawAuditIssue {
+                            severity: sev,
+                            category: cat,
+                            x,
+                            y,
+                            z,
+                            detail: format!("{ckind} ({x},{y},{z}): {det}"),
+                        });
+                    }
+                }
+            }
+            ("Level", TAG_COMPOUND) => scan_be_audit_compound(r, rules, out, depth + 1)?,
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+pub fn parse_chunk_entity_audit(
+    data: &[u8],
+    rules: &AuditRules<'_>,
+) -> Result<Vec<RawAuditIssue>, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut out = Vec::new();
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        if name == "Entities" && nt == TAG_LIST {
+            scan_entity_audit_list(&mut r, rules, &mut out, 1)?;
+        } else {
+            r.skip_tag(nt, 1)?;
+        }
+    }
+    Ok(out)
+}
+
+fn scan_entity_audit_list(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    out: &mut Vec<RawAuditIssue>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en Entities".to_string());
+    }
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok(());
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok(());
+    }
+    for _ in 0..(len as usize) {
+        let mut kind = String::new();
+        let mut pos = (0i32, 0i32, 0i32);
+        let mut local: Vec<(&'static str, &'static str, String)> = Vec::new();
+        loop {
+            let et = r.read_u8()?;
+            if et == TAG_END {
+                break;
+            }
+            let ename = r.read_str()?;
+            match (ename, et) {
+                ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
+                ("Pos", TAG_LIST) => {
+                    let pt = r.read_u8()?;
+                    let plen = r.read_i32()?;
+                    if pt == TAG_DOUBLE && plen == 3 {
+                        let px = r.read_f64()?;
+                        let py = r.read_f64()?;
+                        let pz = r.read_f64()?;
+                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+                    } else if plen > 0 {
+                        for _ in 0..(plen as usize) {
+                            r.skip_tag(pt, depth + 2)?;
+                        }
+                    }
+                }
+                ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
+                    audit_item_list(r, rules, false, &mut local, depth + 2)?;
+                }
+                ("Item", TAG_COMPOUND) => {
+                    audit_item_stack(r, rules, false, &mut local, depth + 2)?;
+                }
+                ("equipment", TAG_COMPOUND) => {
+                    loop {
+                        let st = r.read_u8()?;
+                        if st == TAG_END {
+                            break;
+                        }
+                        let _slot = r.read_str()?;
+                        if st == TAG_COMPOUND {
+                            audit_item_stack(r, rules, false, &mut local, depth + 3)?;
+                        } else {
+                            r.skip_tag(st, depth + 3)?;
+                        }
+                    }
+                }
+                ("Passengers", TAG_LIST) => {
+                    scan_entity_audit_list(r, rules, out, depth + 1)?;
+                }
+                _ => r.skip_tag(et, depth + 1)?,
+            }
+        }
+        let ckind = format!(
+            "ENTITY:{}",
+            if kind.is_empty() { "UNKNOWN" } else { &kind }
+        );
+        for (sev, cat, det) in local {
+            out.push(RawAuditIssue {
+                severity: sev,
+                category: cat,
+                x: pos.0,
+                y: pos.1,
+                z: pos.2,
+                detail: format!("{ckind} ({},{},{}): {det}", pos.0, pos.1, pos.2),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_player_audit(
+    data: &[u8],
+    player_label: &str,
+    rules: &AuditRules<'_>,
+) -> Result<PlayerAuditResult, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut out = PlayerAuditResult::default();
+    let mut inv_issues: Vec<(&'static str, &'static str, String)> = Vec::new();
+    let mut ender_issues: Vec<(&'static str, &'static str, String)> = Vec::new();
+
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("Dimension", TAG_STRING) => out.dimension = r.read_str()?.to_string(),
+            ("Pos", TAG_LIST) => {
+                let pt = r.read_u8()?;
+                let plen = r.read_i32()?;
+                if pt == TAG_DOUBLE && plen == 3 {
+                    let px = r.read_f64()?;
+                    let py = r.read_f64()?;
+                    let pz = r.read_f64()?;
+                    out.x = px.floor() as i32;
+                    out.y = py.floor() as i32;
+                    out.z = pz.floor() as i32;
+                } else if plen > 0 {
+                    for _ in 0..(plen as usize) {
+                        r.skip_tag(pt, 2)?;
+                    }
+                }
+            }
+            ("Inventory", TAG_LIST) => {
+                audit_item_list(&mut r, rules, false, &mut inv_issues, 2)?;
+            }
+            ("EnderItems", TAG_LIST) => {
+                audit_item_list(&mut r, rules, false, &mut ender_issues, 2)?;
+            }
+            ("equipment", TAG_COMPOUND) => {
+                loop {
+                    let st = r.read_u8()?;
+                    if st == TAG_END {
+                        break;
+                    }
+                    let _slot = r.read_str()?;
+                    if st == TAG_COMPOUND {
+                        audit_item_stack(&mut r, rules, false, &mut inv_issues, 3)?;
+                    } else {
+                        r.skip_tag(st, 3)?;
+                    }
+                }
+            }
+            _ => r.skip_tag(nt, 1)?,
+        }
+    }
+
+    for (sev, cat, det) in inv_issues {
+        out.issues.push(RawAuditIssue {
+            severity: sev,
+            category: cat,
+            x: out.x,
+            y: out.y,
+            z: out.z,
+            detail: format!("PLAYER {player_label} (Inventory): {det}"),
+        });
+    }
+    for (sev, cat, det) in ender_issues {
+        out.issues.push(RawAuditIssue {
+            severity: sev,
+            category: cat,
+            x: out.x,
+            y: out.y,
+            z: out.z,
+            detail: format!("PLAYER {player_label} (EnderChest): {det}"),
+        });
+    }
+    Ok(out)
+}
+
+fn audit_item_list(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    nested: bool,
+    out: &mut Vec<(&'static str, &'static str, String)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en auditoría".to_string());
+    }
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok(());
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok(());
+    }
+    for _ in 0..(len as usize) {
+        audit_item_stack(r, rules, nested, out, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn audit_item_stack(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    nested: bool,
+    out: &mut Vec<(&'static str, &'static str, String)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en ItemStack".to_string());
+    }
+    let mut item_id: Option<String> = None;
+    let mut stack_count: i64 = 1;
+    let mut applied_enchants: Vec<(String, i32)> = Vec::new();
+    let mut stored_enchants: Vec<(String, i32)> = Vec::new();
+    let mut max_potion_amp: Option<(String, i32)> = None;
+
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("id", TAG_STRING) => item_id = Some(normalize_block_id(r.read_str()?)),
+            ("count", TAG_INT) => stack_count = r.read_i32()? as i64,
+            ("Count", TAG_BYTE) => stack_count = r.read_i8()? as i64,
+            ("components", TAG_COMPOUND) => {
+                audit_item_components(
+                    r,
+                    rules,
+                    &mut applied_enchants,
+                    &mut stored_enchants,
+                    &mut max_potion_amp,
+                    out,
+                    depth + 1,
+                )?;
+            }
+            ("tag", TAG_COMPOUND) => {
+                audit_legacy_tag(
+                    r,
+                    rules,
+                    &mut applied_enchants,
+                    &mut stored_enchants,
+                    &mut max_potion_amp,
+                    out,
+                    depth + 1,
+                )?;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+
+    let Some(id) = item_id else {
+        return Ok(());
+    };
+    let nest_tag = if nested { " [en shulker/bundle]" } else { "" };
+
+    // 1) Ítem prohibido o spawn egg
+    let is_banned = rules.banned_items.iter().any(|b| b == &id)
+        || (rules.flag_spawn_eggs && id.ends_with("_spawn_egg"));
+    if is_banned {
+        out.push((
+            "CRITICAL",
+            "banned_item",
+            format!("ítem prohibido {id} ×{stack_count}{nest_tag}"),
+        ));
+    }
+
+    // 2) Tamaño de stack ilegal
+    let max_stack = vanilla_max_stack_size(&id);
+    if stack_count > max_stack || stack_count < 0 {
+        out.push((
+            "CRITICAL",
+            "illegal_stack",
+            format!("stack ilegal {id} ×{stack_count} (máx {max_stack}){nest_tag}"),
+        ));
+    }
+
+    // 3) Encantamientos fuera de rango (aplicados y guardados)
+    for (ench, lvl) in applied_enchants.iter().chain(stored_enchants.iter()) {
+        let max_lvl = vanilla_max_enchant_level(ench);
+        if *lvl > max_lvl || *lvl <= 0 {
+            out.push((
+                "CRITICAL",
+                "illegal_enchant",
+                format!("encantamiento imposible {ench} {lvl} (máx {max_lvl}) en {id}{nest_tag}"),
+            ));
+        }
+    }
+
+    // 4) Combinaciones incompatibles de encantamientos aplicados (excluye libros encantados)
+    if applied_enchants.len() >= 2 && id != "minecraft:enchanted_book" {
+        for (a, b) in find_enchant_conflicts(&applied_enchants) {
+            out.push((
+                "WARN",
+                "illegal_enchant",
+                format!("encantamientos incompatibles {a}+{b} en {id}{nest_tag}"),
+            ));
+        }
+    }
+
+    // 5) Pociones con amplificador modificado/imposible
+    if let Some((eff, amp)) = max_potion_amp {
+        if amp > rules.max_potion_amplifier {
+            out.push((
+                "CRITICAL",
+                "illegal_potion",
+                format!(
+                    "poción ilegal {eff} amp {amp} (máx {}) en {id}{nest_tag}",
+                    rules.max_potion_amplifier
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn audit_item_components(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    applied_enchants: &mut Vec<(String, i32)>,
+    stored_enchants: &mut Vec<(String, i32)>,
+    max_potion_amp: &mut Option<(String, i32)>,
+    out: &mut Vec<(&'static str, &'static str, String)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en components".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("minecraft:enchantments" | "enchantments", TAG_COMPOUND) => {
+                read_modern_enchants(r, applied_enchants, depth + 1)?;
+            }
+            ("minecraft:stored_enchantments" | "stored_enchantments", TAG_COMPOUND) => {
+                read_modern_enchants(r, stored_enchants, depth + 1)?;
+            }
+            ("minecraft:potion_contents" | "potion_contents", TAG_COMPOUND) => {
+                read_potion_contents(r, max_potion_amp, depth + 1)?;
+            }
+            ("minecraft:container" | "container", TAG_LIST) => {
+                let elem_type = r.read_u8()?;
+                let len = r.read_i32()?;
+                if len <= 0 {
+                    continue;
+                }
+                if elem_type != TAG_COMPOUND {
+                    for _ in 0..(len as usize) {
+                        r.skip_tag(elem_type, depth + 1)?;
+                    }
+                    continue;
+                }
+                for _ in 0..(len as usize) {
+                    loop {
+                        let st = r.read_u8()?;
+                        if st == TAG_END {
+                            break;
+                        }
+                        let sname = r.read_str()?;
+                        if sname == "item" && st == TAG_COMPOUND {
+                            audit_item_stack(r, rules, true, out, depth + 2)?;
+                        } else {
+                            r.skip_tag(st, depth + 2)?;
+                        }
+                    }
+                }
+            }
+            ("minecraft:bundle_contents" | "bundle_contents", TAG_LIST) => {
+                audit_item_list(r, rules, true, out, depth + 1)?;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+/// Lee `minecraft:enchantments` tanto en formato 1.20.5-1.21.4 (`{levels: {...}}`)
+/// como en formato simplificado 1.21.5+ (`{"minecraft:sharpness": 5}`).
+fn read_modern_enchants(
+    r: &mut NbtReader<'_>,
+    out: &mut Vec<(String, i32)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en enchantments".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("levels", TAG_COMPOUND) => {
+                read_modern_enchants(r, out, depth + 1)?;
+            }
+            (ench, TAG_INT) => {
+                let lvl = r.read_i32()?;
+                out.push((normalize_block_id(ench), lvl));
+            }
+            (ench, TAG_SHORT) => {
+                let lvl = r.read_i16()? as i32;
+                out.push((normalize_block_id(ench), lvl));
+            }
+            (ench, TAG_BYTE) => {
+                let lvl = r.read_i8()? as i32;
+                out.push((normalize_block_id(ench), lvl));
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+fn read_potion_contents(
+    r: &mut NbtReader<'_>,
+    max_amp: &mut Option<(String, i32)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en potion_contents".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        if name == "custom_effects" && nt == TAG_LIST {
+            read_custom_effects_list(r, max_amp, depth + 1)?;
+        } else {
+            r.skip_tag(nt, depth + 1)?;
+        }
+    }
+}
+
+fn read_custom_effects_list(
+    r: &mut NbtReader<'_>,
+    max_amp: &mut Option<(String, i32)>,
+    depth: usize,
+) -> Result<(), String> {
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok(());
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok(());
+    }
+    for _ in 0..(len as usize) {
+        let mut eff_id = "custom_effect".to_string();
+        let mut amp: Option<i32> = None;
+        loop {
+            let et = r.read_u8()?;
+            if et == TAG_END {
+                break;
+            }
+            let ename = r.read_str()?;
+            match (ename, et) {
+                ("id", TAG_STRING) => eff_id = normalize_block_id(r.read_str()?),
+                ("amplifier" | "Amplifier", TAG_BYTE) => amp = Some(r.read_u8()? as i32),
+                ("amplifier" | "Amplifier", TAG_INT) => amp = Some(r.read_i32()?),
+                _ => r.skip_tag(et, depth + 2)?,
+            }
+        }
+        if let Some(a) = amp {
+            if max_amp.as_ref().map_or(true, |(_, cur)| a > *cur) {
+                *max_amp = Some((eff_id, a));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn audit_legacy_tag(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    applied_enchants: &mut Vec<(String, i32)>,
+    stored_enchants: &mut Vec<(String, i32)>,
+    max_potion_amp: &mut Option<(String, i32)>,
+    out: &mut Vec<(&'static str, &'static str, String)>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en tag legado".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("Enchantments", TAG_LIST) => read_legacy_enchants(r, applied_enchants, depth + 1)?,
+            ("StoredEnchantments", TAG_LIST) => {
+                read_legacy_enchants(r, stored_enchants, depth + 1)?
+            }
+            ("CustomPotionEffects", TAG_LIST) => {
+                read_custom_effects_list(r, max_potion_amp, depth + 1)?
+            }
+            ("BlockEntityTag", TAG_COMPOUND) => {
+                audit_legacy_tag(
+                    r,
+                    rules,
+                    applied_enchants,
+                    stored_enchants,
+                    max_potion_amp,
+                    out,
+                    depth + 1,
+                )?;
+            }
+            ("Items", TAG_LIST) => audit_item_list(r, rules, true, out, depth + 1)?,
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+fn read_legacy_enchants(
+    r: &mut NbtReader<'_>,
+    out: &mut Vec<(String, i32)>,
+    depth: usize,
+) -> Result<(), String> {
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok(());
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok(());
+    }
+    for _ in 0..(len as usize) {
+        let mut id: Option<String> = None;
+        let mut lvl: Option<i32> = None;
+        loop {
+            let et = r.read_u8()?;
+            if et == TAG_END {
+                break;
+            }
+            let ename = r.read_str()?;
+            match (ename, et) {
+                ("id", TAG_STRING) => id = Some(normalize_block_id(r.read_str()?)),
+                ("lvl", TAG_SHORT) => lvl = Some(r.read_i16()? as i32),
+                ("lvl", TAG_INT) => lvl = Some(r.read_i32()?),
+                ("lvl", TAG_BYTE) => lvl = Some(r.read_i8()? as i32),
+                _ => r.skip_tag(et, depth + 2)?,
+            }
+        }
+        if let (Some(e), Some(l)) = (id, lvl) {
+            out.push((e, l));
+        }
+    }
+    Ok(())
+}
+
+fn vanilla_max_stack_size(id: &str) -> i64 {
+    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+    if name.ends_with("shulker_box")
+        || name.ends_with("_sword")
+        || name.ends_with("_pickaxe")
+        || name.ends_with("_axe")
+        || name.ends_with("_shovel")
+        || name.ends_with("_hoe")
+        || name.ends_with("_helmet")
+        || name.ends_with("_chestplate")
+        || name.ends_with("_leggings")
+        || name.ends_with("_boots")
+        || name.ends_with("_horse_armor")
+        || name.ends_with("_bed")
+        || name.ends_with("_boat")
+        || name.ends_with("_raft")
+        || name.ends_with("minecart")
+        || name.ends_with("potion")
+        || name.ends_with("music_disc")
+        || name.starts_with("music_disc_")
+        || name.ends_with("bundle")
+        || matches!(
+            name,
+            "totem_of_undying"
+                | "elytra"
+                | "trident"
+                | "mace"
+                | "bow"
+                | "crossbow"
+                | "shield"
+                | "enchanted_book"
+                | "flint_and_steel"
+                | "shears"
+                | "fishing_rod"
+                | "carrot_on_a_stick"
+                | "warped_fungus_on_a_stick"
+                | "spyglass"
+                | "brush"
+                | "saddle"
+                | "wolf_armor"
+                | "turtle_helmet"
+                | "goat_horn"
+                | "writable_book"
+                | "water_bucket"
+                | "lava_bucket"
+                | "milk_bucket"
+                | "powder_snow_bucket"
+                | "mushroom_stew"
+                | "rabbit_stew"
+                | "beetroot_soup"
+                | "suspicious_stew"
+                | "cake"
+        )
+    {
+        return 1;
+    }
+    if name.ends_with("_sign")
+        || name.ends_with("_hanging_sign")
+        || name.ends_with("_banner")
+        || matches!(
+            name,
+            "ender_pearl"
+                | "snowball"
+                | "egg"
+                | "bucket"
+                | "honey_bottle"
+                | "armor_stand"
+                | "written_book"
+        )
+    {
+        return 16;
+    }
+    64
+}
+
+fn vanilla_max_enchant_level(id: &str) -> i32 {
+    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+    match name {
+        "mending" | "silk_touch" | "flame" | "infinity" | "aqua_affinity" | "channeling"
+        | "multishot" | "binding_curse" | "vanishing_curse" => 1,
+        "punch" | "knockback" | "fire_aspect" | "frost_walker" => 2,
+        "unbreaking" | "fortune" | "looting" | "thorns" | "respiration" | "depth_strider"
+        | "soul_speed" | "swift_sneak" | "sweeping_edge" | "loyalty" | "riptide"
+        | "quick_charge" | "wind_burst" | "lunge" | "luck_of_the_sea" | "lure" => 3,
+        "protection" | "fire_protection" | "blast_protection" | "projectile_protection"
+        | "feather_falling" | "piercing" | "breach" => 4,
+        "sharpness" | "smite" | "bane_of_arthropods" | "efficiency" | "power" | "impaling"
+        | "density" => 5,
+        _ => 5,
+    }
+}
+
+fn find_enchant_conflicts(enchants: &[(String, i32)]) -> Vec<(&'static str, &'static str)> {
+    let has = |k: &str| {
+        enchants
+            .iter()
+            .any(|(e, _)| e.strip_prefix("minecraft:").unwrap_or(e) == k)
+    };
+    let pairs: &[(&str, &str)] = &[
+        ("mending", "infinity"),
+        ("silk_touch", "fortune"),
+        ("multishot", "piercing"),
+        ("riptide", "loyalty"),
+        ("riptide", "channeling"),
+        ("depth_strider", "frost_walker"),
+        ("protection", "fire_protection"),
+        ("protection", "blast_protection"),
+        ("protection", "projectile_protection"),
+        ("fire_protection", "blast_protection"),
+        ("fire_protection", "projectile_protection"),
+        ("blast_protection", "projectile_protection"),
+        ("sharpness", "smite"),
+        ("sharpness", "bane_of_arthropods"),
+        ("smite", "bane_of_arthropods"),
+        ("density", "breach"),
+    ];
+    let mut conflicts = Vec::new();
+    for &(a, b) in pairs {
+        if has(a) && has(b) {
+            conflicts.push((a, b));
+        }
+    }
+    conflicts
 }
