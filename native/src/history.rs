@@ -1,4 +1,7 @@
-use crate::model::{clean_tsv, ChunkRecord, ContainerHit, HealthFinding, NearestBlock, ScanRecord};
+use crate::model::{
+    clean_tsv, finite_or_zero, is_safe_token, ChunkRecord, ContainerHit, HealthFinding,
+    NearestBlock, ScanRecord,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +22,7 @@ impl HistoryStore {
 
         for line in content.lines() {
             let id = line.trim();
-            if id.is_empty() {
+            if !is_safe_token(id) {
                 continue;
             }
             let file = dir.join(format!("{id}.tsv"));
@@ -35,6 +38,9 @@ impl HistoryStore {
     }
 
     pub fn record(&mut self, record: ScanRecord, dir: &Path, max_entries: usize) {
+        if !is_safe_token(&record.scan_id) {
+            return;
+        }
         let id = record.scan_id.clone();
         let serialized = serialize_entry(&record);
         self.entries.push(record);
@@ -109,7 +115,9 @@ impl HistoryStore {
         let cap = max_entries.max(1);
         while self.entries.len() > cap {
             let evicted = self.entries.remove(0);
-            let _ = fs::remove_file(dir.join(format!("{}.tsv", evicted.scan_id)));
+            if is_safe_token(&evicted.scan_id) {
+                let _ = fs::remove_file(dir.join(format!("{}.tsv", evicted.scan_id)));
+            }
         }
     }
 
@@ -253,6 +261,9 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
         let p: Vec<&str> = line.split('\t').collect();
         match p[0] {
             "META" if p.len() >= 11 => {
+                if !is_safe_token(p[1]) || !is_safe_token(p[2]) {
+                    return None;
+                }
                 rec.scan_id = p[1].to_string();
                 rec.scan_type = p[2].to_string();
                 rec.target_label = p[3].to_string();
@@ -275,7 +286,9 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
                     x: p[2].parse().ok()?,
                     y: p[3].parse().ok()?,
                     z: p[4].parse().ok()?,
-                    distance: p.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                    distance: finite_or_zero(
+                        p.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+                    ),
                 });
             }
             "ENTITY" if p.len() >= 3 => {
@@ -294,7 +307,7 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
                     x: p[2].parse().ok()?,
                     z: p[3].parse().ok()?,
                     count: p[4].parse().ok()?,
-                    score: p[5].parse().ok()?,
+                    score: finite_or_zero(p[5].parse().ok()?),
                     entities: p[6].parse().ok()?,
                     tiles: p[7].parse().ok()?,
                     hoppers: p[8].parse().ok()?,
@@ -325,7 +338,7 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
                     y: if p[7].is_empty() { None } else { p[7].parse().ok() },
                     z: if p[8].is_empty() { None } else { p[8].parse().ok() },
                     nbt_bytes: p[9].parse().ok()?,
-                    risk_score: p[10].parse().ok()?,
+                    risk_score: finite_or_zero(p[10].parse().ok()?),
                     detail: p[11].to_string(),
                 });
             }

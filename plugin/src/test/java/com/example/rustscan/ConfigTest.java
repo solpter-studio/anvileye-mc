@@ -35,7 +35,7 @@ class ConfigTest {
         yaml.set("metrics.port", 80); // clamp -> 1024
         yaml.set("metrics.path", "/prom");
         yaml.set("offline.threads", 99); // clamp -> 32
-        yaml.set("offline.max-radius", -10); // min -> 0
+        yaml.set("offline.max-radius", -10); // negativo -> default seguro 512
         yaml.set("offline.save-before-scan", true);
 
         JavaPlugin plugin = mock(JavaPlugin.class);
@@ -52,7 +52,7 @@ class ConfigTest {
         assertEquals(12, cfg.watchRadius);
         assertEquals(List.of("world", "world_nether"), cfg.watchWorlds);
         assertEquals(32, cfg.offlineThreads);
-        assertEquals(0, cfg.offlineMaxRadius);
+        assertEquals(512, cfg.offlineMaxRadius);
         assertTrue(cfg.offlineSaveBeforeScan);
 
         String tsv = cfg.toNativeTsv();
@@ -163,5 +163,24 @@ class ConfigTest {
         when(plugin.getConfig()).thenReturn(padded);
         assertTrue(new Config(plugin).toNativeTsv()
                 .contains("watch_webhook_url\thttp://127.0.0.1:9999/hook\n"));
+
+        // CRLF o espacios internos en URL se rechazan completamente (anti HTTP smuggling)
+        YamlConfiguration crlf = new YamlConfiguration();
+        crlf.set("watch.webhook-url", "http://127.0.0.1:9999/hook\r\nX-Injected: 1");
+        when(plugin.getConfig()).thenReturn(crlf);
+        assertTrue(new Config(plugin).toNativeTsv().contains("watch_webhook_url\t\n"));
+
+        // -.inf, NaN, 1e308 y TSV injection en directorios se sanitizan
+        YamlConfiguration hostile = new YamlConfiguration();
+        hostile.set("lag.hopper-weight", Double.NEGATIVE_INFINITY);
+        hostile.set("lag.entity-weight", Double.NaN);
+        hostile.set("lag.tile-weight", 1e308);
+        hostile.set("export.directory", "exports\ntop_chunks\t1");
+        when(plugin.getConfig()).thenReturn(hostile);
+        String tsv = new Config(plugin).toNativeTsv();
+        assertTrue(tsv.contains("hopper_weight\t5.0\n"), tsv);
+        assertTrue(tsv.contains("entity_weight\t1.0\n"), tsv);
+        assertTrue(tsv.contains("tile_weight\t1.0E9\n"), tsv);
+        assertFalse(tsv.contains("\ntop_chunks\t1\n"), tsv);
     }
 }

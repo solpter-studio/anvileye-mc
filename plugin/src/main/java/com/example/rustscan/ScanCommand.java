@@ -338,8 +338,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         }
         sb.append("auto_export\t").append(p.export).append('\n');
         for (World w : worlds) {
-            sb.append("world\t").append(w.getName()).append('\t')
-                    .append(w.getWorldFolder().toPath().toAbsolutePath()).append('\n');
+            var folder = w.getWorldFolder();
+            if (folder == null) continue;
+            String wName = w.getName().replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+            String wPath = folder.toPath().toAbsolutePath().toString()
+                    .replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+            sb.append("world\t").append(wName).append('\t').append(wPath).append('\n');
         }
 
         String scope = mode.equals("players")
@@ -445,8 +449,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                         if (++i >= args.length) { p.error = "Falta el valor de --at (x,z)."; return p; }
                         String[] c = args[i].split(",", 2);
                         if (c.length != 2) { p.error = "Formato de --at inválido. Usa x,z."; return p; }
-                        p.atX = Integer.parseInt(c[0].trim());
-                        p.atZ = Integer.parseInt(c[1].trim());
+                        p.atX = Math.max(-30_000_000, Math.min(30_000_000, Integer.parseInt(c[0].trim())));
+                        p.atZ = Math.max(-30_000_000, Math.min(30_000_000, Integer.parseInt(c[1].trim())));
                     }
                     default -> {
                         if (arg.startsWith("--")) { p.error = "Flag desconocida: " + arg; return p; }

@@ -158,44 +158,7 @@ impl<'a> NbtReader<'a> {
             TAG_LIST => {
                 let elem_type = self.read_u8()?;
                 let len = self.read_i32()?;
-                if len <= 0 {
-                    return Ok(());
-                }
-                let count = len as usize;
-                match elem_type {
-                    TAG_END => Ok(()),
-                    TAG_BYTE => {
-                        self.take(count)?;
-                        Ok(())
-                    }
-                    TAG_SHORT => {
-                        let bytes = count
-                            .checked_mul(2)
-                            .ok_or_else(|| "overflow lista NBT".to_string())?;
-                        self.take(bytes)?;
-                        Ok(())
-                    }
-                    TAG_INT | TAG_FLOAT => {
-                        let bytes = count
-                            .checked_mul(4)
-                            .ok_or_else(|| "overflow lista NBT".to_string())?;
-                        self.take(bytes)?;
-                        Ok(())
-                    }
-                    TAG_LONG | TAG_DOUBLE => {
-                        let bytes = count
-                            .checked_mul(8)
-                            .ok_or_else(|| "overflow lista NBT".to_string())?;
-                        self.take(bytes)?;
-                        Ok(())
-                    }
-                    _ => {
-                        for _ in 0..count {
-                            self.skip_tag(elem_type, depth + 1)?;
-                        }
-                        Ok(())
-                    }
-                }
+                self.skip_list_payload(elem_type, len, depth)
             }
             TAG_COMPOUND => {
                 loop {
@@ -230,6 +193,50 @@ impl<'a> NbtReader<'a> {
                 Ok(())
             }
             other => Err(format!("tag NBT desconocido: {other}")),
+        }
+    }
+
+    fn skip_list_payload(&mut self, elem_type: u8, len: i32, depth: usize) -> Result<(), String> {
+        if depth > MAX_DEPTH {
+            return Err("profundidad NBT excedida".to_string());
+        }
+        if len <= 0 {
+            return Ok(());
+        }
+        let count = len as usize;
+        match elem_type {
+            TAG_END => Ok(()),
+            TAG_BYTE => {
+                self.take(count)?;
+                Ok(())
+            }
+            TAG_SHORT => {
+                let bytes = count
+                    .checked_mul(2)
+                    .ok_or_else(|| "overflow lista NBT".to_string())?;
+                self.take(bytes)?;
+                Ok(())
+            }
+            TAG_INT | TAG_FLOAT => {
+                let bytes = count
+                    .checked_mul(4)
+                    .ok_or_else(|| "overflow lista NBT".to_string())?;
+                self.take(bytes)?;
+                Ok(())
+            }
+            TAG_LONG | TAG_DOUBLE => {
+                let bytes = count
+                    .checked_mul(8)
+                    .ok_or_else(|| "overflow lista NBT".to_string())?;
+                self.take(bytes)?;
+                Ok(())
+            }
+            _ => {
+                for _ in 0..count {
+                    self.skip_tag(elem_type, depth + 1)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -277,6 +284,9 @@ pub fn parse_chunk_blocks(
     if y_min > y_max {
         return Ok(ChunkBlocksResult::default());
     }
+    let ox = if ox.is_finite() { ox } else { 0.0 };
+    let oy = if oy.is_finite() { oy } else { 64.0 };
+    let oz = if oz.is_finite() { oz } else { 0.0 };
     let mut r = NbtReader::new(data);
     r.read_root_header()?;
 
@@ -339,9 +349,7 @@ fn scan_chunk_compound(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -455,6 +463,7 @@ fn parse_section<'a>(
                 if count > MAX_PALETTE_ENTRIES {
                     return Err(format!("palette demasiado grande: {count}"));
                 }
+                palette_matches.clear();
                 // MC 26.3+ (DataVersion 5023+) usa TAG_LIST(TAG_STRING) cuando todos los estados son por defecto,
                 // o TAG_LIST(TAG_COMPOUND) heterogéneo con clave "" (default) / "id" (con propiedades),
                 // mientras MC 1.18-26.2 usa TAG_LIST(TAG_COMPOUND) con clave "Name".
@@ -467,9 +476,7 @@ fn parse_section<'a>(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..count {
-                        bs.skip_tag(elem_type, depth + 2)?;
-                    }
+                    bs.skip_list_payload(elem_type, len, depth + 2)?;
                     continue;
                 }
                 palette_matches.reserve(count);
@@ -513,8 +520,8 @@ fn parse_section<'a>(
     }
     out.matched_any_palette = true;
 
-    let base_x = cx * 16;
-    let base_z = cz * 16;
+    let base_x = cx.saturating_mul(16);
+    let base_z = cz.saturating_mul(16);
 
     // Sección homogénea (palette de 1 solo bloque): conteo y más cercano en O(1).
     if palette_matches.len() == 1 {
@@ -635,9 +642,7 @@ fn scan_tiles_compound(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -724,9 +729,7 @@ fn read_entity_list(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {
@@ -803,9 +806,7 @@ fn scan_block_entity_items_compound(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -829,19 +830,19 @@ fn scan_block_entity_items_compound(
                             ("Items", TAG_LIST) => {
                                 let (d, n) =
                                     scan_item_list(r, targets, false, depth + 2)?;
-                                direct += d;
-                                nested += n;
+                                direct = direct.saturating_add(d);
+                                nested = nested.saturating_add(n);
                             }
                             ("item" | "RecordItem" | "Book", TAG_COMPOUND) => {
                                 let (d, n) =
                                     scan_item_stack(r, targets, false, depth + 2)?;
-                                direct += d;
-                                nested += n;
+                                direct = direct.saturating_add(d);
+                                nested = nested.saturating_add(n);
                             }
                             _ => r.skip_tag(bt, depth + 2)?,
                         }
                     }
-                    let total = direct + nested;
+                    let total = direct.saturating_add(nested);
                     if total >= min_count {
                         hits.push(RawContainerHit {
                             x,
@@ -907,9 +908,7 @@ fn scan_entity_items_list(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {
@@ -932,22 +931,22 @@ fn scan_entity_items_list(
                         let px = r.read_f64()?;
                         let py = r.read_f64()?;
                         let pz = r.read_f64()?;
-                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
-                    } else if plen > 0 {
-                        for _ in 0..(plen as usize) {
-                            r.skip_tag(pt, depth + 2)?;
+                        if px.is_finite() && py.is_finite() && pz.is_finite() {
+                            pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
                         }
+                    } else if plen > 0 {
+                        r.skip_list_payload(pt, plen, depth + 1)?;
                     }
                 }
                 ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
                     let (d, n) = scan_item_list(r, targets, false, depth + 2)?;
-                    direct += d;
-                    nested += n;
+                    direct = direct.saturating_add(d);
+                    nested = nested.saturating_add(n);
                 }
                 ("Item", TAG_COMPOUND) => {
                     let (d, n) = scan_item_stack(r, targets, false, depth + 2)?;
-                    direct += d;
-                    nested += n;
+                    direct = direct.saturating_add(d);
+                    nested = nested.saturating_add(n);
                 }
                 ("equipment", TAG_COMPOUND) => {
                     loop {
@@ -971,7 +970,7 @@ fn scan_entity_items_list(
                 _ => r.skip_tag(et, depth + 1)?,
             }
         }
-        let total = direct + nested;
+        let total = direct.saturating_add(nested);
         if total >= min_count {
             hits.push(RawContainerHit {
                 x: pos.0,
@@ -1004,17 +1003,15 @@ fn scan_item_list(
         return Ok((0, 0));
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok((0, 0));
     }
     let mut direct = 0i64;
     let mut nested_sum = 0i64;
     for _ in 0..(len as usize) {
         let (d, n) = scan_item_stack(r, targets, nested, depth + 1)?;
-        direct += d;
-        nested_sum += n;
+        direct = direct.saturating_add(d);
+        nested_sum = nested_sum.saturating_add(n);
     }
     Ok((direct, nested_sum))
 }
@@ -1045,10 +1042,10 @@ fn scan_item_stack(
             ("count", TAG_INT) => stack_count = (r.read_i32()? as i64).max(0),
             ("Count", TAG_BYTE) => stack_count = (r.read_i8()? as i64).max(0),
             ("components", TAG_COMPOUND) => {
-                inner_total += scan_item_components(r, targets, depth + 1)?;
+                inner_total = inner_total.saturating_add(scan_item_components(r, targets, depth + 1)?);
             }
             ("tag", TAG_COMPOUND) => {
-                inner_total += scan_legacy_item_tag(r, targets, depth + 1)?;
+                inner_total = inner_total.saturating_add(scan_legacy_item_tag(r, targets, depth + 1)?);
             }
             _ => r.skip_tag(nt, depth + 1)?,
         }
@@ -1060,15 +1057,15 @@ fn scan_item_stack(
     if let Some(id) = item_id {
         if stack_count > 0 && matches_item_target(id, targets) {
             if nested {
-                nested_sum += stack_count;
+                nested_sum = nested_sum.saturating_add(stack_count);
             } else {
-                direct += stack_count;
+                direct = direct.saturating_add(stack_count);
             }
         }
     }
     // Si un contenedor (shulker/bundle) está apilado >1 (ilegal/dupe), multiplica su contenido.
-    if inner_total > 0 {
-        nested_sum += inner_total.saturating_mul(stack_count.max(1));
+    if inner_total > 0 && stack_count > 0 {
+        nested_sum = nested_sum.saturating_add(inner_total.saturating_mul(stack_count));
     }
 
     Ok((direct, nested_sum))
@@ -1097,9 +1094,7 @@ fn scan_item_components(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 2)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth + 1)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -1111,7 +1106,7 @@ fn scan_item_components(
                         let sname = r.read_str()?;
                         if sname == "item" && st == TAG_COMPOUND {
                             let (d, n) = scan_item_stack(r, targets, true, depth + 3)?;
-                            inner += d + n;
+                            inner = inner.saturating_add(d).saturating_add(n);
                         } else {
                             r.skip_tag(st, depth + 3)?;
                         }
@@ -1120,7 +1115,7 @@ fn scan_item_components(
             }
             ("minecraft:bundle_contents" | "bundle_contents", TAG_LIST) => {
                 let (d, n) = scan_item_list(r, targets, true, depth + 1)?;
-                inner += d + n;
+                inner = inner.saturating_add(d).saturating_add(n);
             }
             _ => r.skip_tag(nt, depth + 1)?,
         }
@@ -1144,11 +1139,11 @@ fn scan_legacy_item_tag(
         let name = r.read_str()?;
         match (name, nt) {
             ("BlockEntityTag", TAG_COMPOUND) => {
-                inner += scan_legacy_item_tag(r, targets, depth + 1)?;
+                inner = inner.saturating_add(scan_legacy_item_tag(r, targets, depth + 1)?);
             }
             ("Items", TAG_LIST) => {
                 let (d, n) = scan_item_list(r, targets, true, depth + 1)?;
-                inner += d + n;
+                inner = inner.saturating_add(d).saturating_add(n);
             }
             _ => r.skip_tag(nt, depth + 1)?,
         }
@@ -1193,24 +1188,24 @@ pub fn parse_player_items(
                     let px = r.read_f64()?;
                     let py = r.read_f64()?;
                     let pz = r.read_f64()?;
-                    out.x = px.floor() as i32;
-                    out.y = py.floor() as i32;
-                    out.z = pz.floor() as i32;
-                } else if plen > 0 {
-                    for _ in 0..(plen as usize) {
-                        r.skip_tag(pt, 2)?;
+                    if px.is_finite() && py.is_finite() && pz.is_finite() {
+                        out.x = px.floor() as i32;
+                        out.y = py.floor() as i32;
+                        out.z = pz.floor() as i32;
                     }
+                } else if plen > 0 {
+                    r.skip_list_payload(pt, plen, 1)?;
                 }
             }
             ("Inventory", TAG_LIST) => {
                 let (d, n) = scan_item_list(&mut r, targets, false, 2)?;
-                out.inv_count += d + n;
-                out.inv_nested += n;
+                out.inv_count = out.inv_count.saturating_add(d).saturating_add(n);
+                out.inv_nested = out.inv_nested.saturating_add(n);
             }
             ("EnderItems", TAG_LIST) => {
                 let (d, n) = scan_item_list(&mut r, targets, false, 2)?;
-                out.ender_count += d + n;
-                out.ender_nested += n;
+                out.ender_count = out.ender_count.saturating_add(d).saturating_add(n);
+                out.ender_nested = out.ender_nested.saturating_add(n);
             }
             ("equipment", TAG_COMPOUND) => {
                 loop {
@@ -1221,8 +1216,8 @@ pub fn parse_player_items(
                     let _slot = r.read_str()?;
                     if st == TAG_COMPOUND {
                         let (d, n) = scan_item_stack(&mut r, targets, false, 3)?;
-                        out.inv_count += d + n;
-                        out.inv_nested += n;
+                        out.inv_count = out.inv_count.saturating_add(d).saturating_add(n);
+                        out.inv_nested = out.inv_nested.saturating_add(n);
                     } else {
                         r.skip_tag(st, 3)?;
                     }
@@ -1298,9 +1293,7 @@ fn scan_be_audit_compound(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -1389,9 +1382,7 @@ fn scan_entity_audit_list(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {
@@ -1413,11 +1404,11 @@ fn scan_entity_audit_list(
                         let px = r.read_f64()?;
                         let py = r.read_f64()?;
                         let pz = r.read_f64()?;
-                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
-                    } else if plen > 0 {
-                        for _ in 0..(plen as usize) {
-                            r.skip_tag(pt, depth + 2)?;
+                        if px.is_finite() && py.is_finite() && pz.is_finite() {
+                            pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
                         }
+                    } else if plen > 0 {
+                        r.skip_list_payload(pt, plen, depth + 1)?;
                     }
                 }
                 ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
@@ -1490,13 +1481,13 @@ pub fn parse_player_audit(
                     let px = r.read_f64()?;
                     let py = r.read_f64()?;
                     let pz = r.read_f64()?;
-                    out.x = px.floor() as i32;
-                    out.y = py.floor() as i32;
-                    out.z = pz.floor() as i32;
-                } else if plen > 0 {
-                    for _ in 0..(plen as usize) {
-                        r.skip_tag(pt, 2)?;
+                    if px.is_finite() && py.is_finite() && pz.is_finite() {
+                        out.x = px.floor() as i32;
+                        out.y = py.floor() as i32;
+                        out.z = pz.floor() as i32;
                     }
+                } else if plen > 0 {
+                    r.skip_list_payload(pt, plen, 1)?;
                 }
             }
             ("Inventory", TAG_LIST) => {
@@ -1562,9 +1553,7 @@ fn audit_item_list(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {
@@ -1674,9 +1663,9 @@ fn audit_item_stack(
         }
     }
 
-    // 5) Pociones con amplificador modificado/imposible
+    // 5) Pociones con amplificador modificado/imposible (incl. TAG_INT negativo)
     if let Some((eff, amp)) = max_potion_amp {
-        if amp > rules.max_potion_amplifier {
+        if amp > rules.max_potion_amplifier || amp < 0 {
             out.push((
                 "CRITICAL",
                 "illegal_potion",
@@ -1726,9 +1715,7 @@ fn audit_item_components(
                     continue;
                 }
                 if elem_type != TAG_COMPOUND {
-                    for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 2)?;
-                    }
+                    r.skip_list_payload(elem_type, len, depth + 1)?;
                     continue;
                 }
                 for _ in 0..(len as usize) {
@@ -1773,6 +1760,9 @@ fn read_modern_enchants(
         match (name, nt) {
             ("levels", TAG_COMPOUND) => {
                 read_modern_enchants(r, out, depth + 1)?;
+            }
+            ("show_in_tooltip", _) => {
+                r.skip_tag(nt, depth + 1)?;
             }
             (ench, TAG_INT) => {
                 let lvl = r.read_i32()?;
@@ -1824,9 +1814,7 @@ fn read_custom_effects_list(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {
@@ -1846,7 +1834,13 @@ fn read_custom_effects_list(
             }
         }
         if let Some(a) = amp {
-            if max_amp.as_ref().map_or(true, |(_, cur)| a > *cur) {
+            let worse = match max_amp {
+                None => true,
+                Some((_, cur)) => {
+                    (a < 0 && *cur >= 0) || (a >= 0 && *cur >= 0 && a > *cur) || (a < 0 && *cur < 0 && a < *cur)
+                }
+            };
+            if worse {
                 *max_amp = Some((eff_id, a));
             }
         }
@@ -1908,9 +1902,7 @@ fn read_legacy_enchants(
         return Ok(());
     }
     if elem_type != TAG_COMPOUND {
-        for _ in 0..(len as usize) {
-            r.skip_tag(elem_type, depth + 1)?;
-        }
+        r.skip_list_payload(elem_type, len, depth)?;
         return Ok(());
     }
     for _ in 0..(len as usize) {

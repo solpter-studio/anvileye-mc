@@ -1,6 +1,6 @@
 use crate::model::{
-    AuditSummary, ChunkRecord, ContainerHit, EngineConfig, HealthFinding, HealthSummary,
-    NearestBlock, ScanRecord,
+    finite_or_zero, AuditSummary, ChunkRecord, ContainerHit, EngineConfig, HealthFinding,
+    HealthSummary, NearestBlock, ScanRecord,
 };
 use crate::nbt;
 use flate2::read::{GzDecoder, ZlibDecoder};
@@ -15,6 +15,22 @@ use std::time::Instant;
 const SECTOR_BYTES: usize = 4096;
 const HEADER_BYTES: usize = 8192;
 const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REGION_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_REGION_COORD: i32 = 1_000_000;
+
+fn read_region_file_bounded(path: &Path) -> Option<Result<Vec<u8>, String>> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.len() > MAX_REGION_FILE_BYTES {
+        return Some(Err(format!(
+            "archivo .mca excede límite ({} MiB)",
+            meta.len() / (1024 * 1024)
+        )));
+    }
+    Some(fs::read(path).map_err(|e| format!("no se pudo leer .mca: {e}")))
+}
 
 #[derive(Clone, Debug)]
 pub struct OfflineRequest {
@@ -101,9 +117,9 @@ impl OfflineRequest {
                         .map_err(|_| format!("center Z inválido: {}", p[2]))?;
                 }
                 "origin" if p.len() >= 4 => {
-                    origin_x = p[1].trim().parse::<f64>().unwrap_or(0.0);
-                    origin_y = p[2].trim().parse::<f64>().unwrap_or(64.0);
-                    origin_z = p[3].trim().parse::<f64>().unwrap_or(0.0);
+                    origin_x = finite_or_zero(p[1].trim().parse::<f64>().unwrap_or(0.0));
+                    origin_y = finite_or_zero(p[2].trim().parse::<f64>().unwrap_or(64.0));
+                    origin_z = finite_or_zero(p[3].trim().parse::<f64>().unwrap_or(0.0));
                 }
                 "y_range" if p.len() >= 3 => {
                     y_min = p[1]
@@ -299,6 +315,9 @@ pub fn parse_region_filename(name: &str) -> Option<(i32, i32)> {
     if parts.next()? != "mca" || parts.next().is_some() {
         return None;
     }
+    if rx.unsigned_abs() > MAX_REGION_COORD as u32 || rz.unsigned_abs() > MAX_REGION_COORD as u32 {
+        return None;
+    }
     Some((rx, rz))
 }
 
@@ -411,7 +430,17 @@ impl WorkerAcc {
             *self.tile_totals.entry(k).or_insert(0) += v;
         }
         for (k, v) in other.chunks {
-            self.chunks.insert(k, v);
+            self.chunks
+                .entry(k)
+                .and_modify(|e| {
+                    e.count = e.count.saturating_add(v.count);
+                    e.score = finite_or_zero(e.score + v.score);
+                    e.entities = e.entities.saturating_add(v.entities);
+                    e.tiles = e.tiles.saturating_add(v.tiles);
+                    e.hoppers = e.hoppers.saturating_add(v.hoppers);
+                    e.spawners = e.spawners.saturating_add(v.spawners);
+                })
+                .or_insert(v);
         }
         self.containers.extend(other.containers);
         self.findings.extend(other.findings);
@@ -702,59 +731,69 @@ fn process_region(
 
     let mut region_chunks: BTreeMap<(i32, i32), ChunkRecord> = BTreeMap::new();
 
-    if region_file.is_file() {
-        if let Ok(bytes) = fs::read(&region_file) {
-            acc.corrupt_chunks += for_each_chunk(&bytes, &region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let tiles = nbt::parse_chunk_block_entities(nbt_bytes)?;
-                for (k, v) in tiles.tile_totals {
-                    *acc.tile_totals.entry(k).or_insert(0) += v;
-                }
-                let rec = region_chunks
-                    .entry((cx, cz))
-                    .or_insert_with(|| ChunkRecord {
-                        world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
-                    });
-                rec.tiles += tiles.tiles;
-                rec.hoppers += tiles.hoppers;
-                rec.spawners += tiles.spawners;
-                Ok(())
-            });
+    if let Some(res) = read_region_file_bounded(&region_file) {
+        match res {
+            Ok(bytes) => {
+                acc.corrupt_chunks += for_each_chunk(&bytes, &region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                    let tiles = nbt::parse_chunk_block_entities(nbt_bytes)?;
+                    for (k, v) in tiles.tile_totals {
+                        *acc.tile_totals.entry(k).or_insert(0) += v;
+                    }
+                    let rec = region_chunks
+                        .entry((cx, cz))
+                        .or_insert_with(|| ChunkRecord {
+                            world: job.world.clone(),
+                            x: cx,
+                            z: cz,
+                            ..Default::default()
+                        });
+                    rec.tiles += tiles.tiles;
+                    rec.hoppers += tiles.hoppers;
+                    rec.spawners += tiles.spawners;
+                    Ok(())
+                });
+            }
+            Err(_) => acc.corrupt_chunks += 1,
         }
     }
 
     let entities_dir = job.dim_dir.join("entities");
     let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
-    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
-        if let Ok(bytes) = fs::read(&entities_file) {
-            let filter = req.entity_filter.as_deref();
-            acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let ents = nbt::parse_chunk_entities(nbt_bytes, filter)?;
-                for (k, v) in ents.entity_totals {
-                    *acc.entity_totals.entry(k).or_insert(0) += v;
-                }
-                let rec = region_chunks
-                    .entry((cx, cz))
-                    .or_insert_with(|| ChunkRecord {
-                        world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
+    if !prog.cancel.load(Ordering::Relaxed) {
+        if let Some(res) = read_region_file_bounded(&entities_file) {
+            match res {
+                Ok(bytes) => {
+                    let filter = req.entity_filter.as_deref();
+                    acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                        let ents = nbt::parse_chunk_entities(nbt_bytes, filter)?;
+                        for (k, v) in ents.entity_totals {
+                            *acc.entity_totals.entry(k).or_insert(0) += v;
+                        }
+                        let rec = region_chunks
+                            .entry((cx, cz))
+                            .or_insert_with(|| ChunkRecord {
+                                world: job.world.clone(),
+                                x: cx,
+                                z: cz,
+                                ..Default::default()
+                            });
+                        rec.entities += ents.entities;
+                        Ok(())
                     });
-                rec.entities += ents.entities;
-                Ok(())
-            });
+                }
+                Err(_) => acc.corrupt_chunks += 1,
+            }
         }
     }
 
     let unique = region_chunks.len() as i32;
     for ((cx, cz), mut rec) in region_chunks {
-        rec.score = (rec.entities as f64) * cfg.entity_weight
-            + (rec.tiles as f64) * cfg.tile_weight
-            + (rec.hoppers as f64) * cfg.hopper_weight
-            + (rec.spawners as f64) * cfg.spawner_weight;
+        rec.score = finite_or_zero(
+            (rec.entities as f64) * cfg.entity_weight
+                + (rec.tiles as f64) * cfg.tile_weight
+                + (rec.hoppers as f64) * cfg.hopper_weight
+                + (rec.spawners as f64) * cfg.spawner_weight,
+        );
         acc.chunks.insert((job.world.clone(), cx, cz), rec);
     }
     acc.chunks_scanned += unique;
@@ -769,8 +808,13 @@ fn process_region_blocks(
     prog: &OfflineProgress,
     acc: &mut WorkerAcc,
 ) {
-    let Ok(bytes) = fs::read(region_file) else {
-        return;
+    let bytes = match read_region_file_bounded(region_file) {
+        Some(Ok(b)) => b,
+        Some(Err(_)) => {
+            acc.corrupt_chunks += 1;
+            return;
+        }
+        None => return,
     };
     acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
         let res = nbt::parse_chunk_blocks(
@@ -824,91 +868,99 @@ fn process_region_items(
 ) {
     let mut region_chunks: BTreeMap<(i32, i32), ChunkRecord> = BTreeMap::new();
 
-    if region_file.is_file() {
-        if let Ok(bytes) = fs::read(region_file) {
-            acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let hits = nbt::parse_chunk_block_entity_items(nbt_bytes, &req.targets, req.min_count)?;
-                let rec = region_chunks
-                    .entry((cx, cz))
-                    .or_insert_with(|| ChunkRecord {
-                        world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
-                    });
-                for h in hits {
-                    rec.count += h.count;
-                    rec.tiles += 1;
-                    acc.total_blocks += h.count;
-                    let dx = (h.x as f64) - req.origin_x;
-                    let dy = (h.y as f64) - req.origin_y;
-                    let dz = (h.z as f64) - req.origin_z;
-                    acc.update_nearest(NearestBlock {
-                        world: job.world.clone(),
-                        x: h.x,
-                        y: h.y,
-                        z: h.z,
-                        distance: (dx * dx + dy * dy + dz * dz).sqrt(),
-                    });
-                    acc.containers.push(ContainerHit {
-                        world: job.world.clone(),
-                        cx,
-                        cz,
-                        x: h.x,
-                        y: h.y,
-                        z: h.z,
-                        kind: h.kind,
-                        count: h.count,
-                        nested_count: h.nested_count,
-                    });
-                }
-                Ok(())
-            });
+    if let Some(res) = read_region_file_bounded(region_file) {
+        match res {
+            Ok(bytes) => {
+                acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                    let hits = nbt::parse_chunk_block_entity_items(nbt_bytes, &req.targets, req.min_count)?;
+                    let rec = region_chunks
+                        .entry((cx, cz))
+                        .or_insert_with(|| ChunkRecord {
+                            world: job.world.clone(),
+                            x: cx,
+                            z: cz,
+                            ..Default::default()
+                        });
+                    for h in hits {
+                        rec.count = rec.count.saturating_add(h.count);
+                        rec.tiles = rec.tiles.saturating_add(1);
+                        acc.total_blocks = acc.total_blocks.saturating_add(h.count);
+                        let dx = (h.x as f64) - req.origin_x;
+                        let dy = (h.y as f64) - req.origin_y;
+                        let dz = (h.z as f64) - req.origin_z;
+                        acc.update_nearest(NearestBlock {
+                            world: job.world.clone(),
+                            x: h.x,
+                            y: h.y,
+                            z: h.z,
+                            distance: (dx * dx + dy * dy + dz * dz).sqrt(),
+                        });
+                        acc.containers.push(ContainerHit {
+                            world: job.world.clone(),
+                            cx,
+                            cz,
+                            x: h.x,
+                            y: h.y,
+                            z: h.z,
+                            kind: h.kind,
+                            count: h.count,
+                            nested_count: h.nested_count,
+                        });
+                    }
+                    Ok(())
+                });
+            }
+            Err(_) => acc.corrupt_chunks += 1,
         }
     }
 
     let entities_dir = job.dim_dir.join("entities");
     let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
-    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
-        if let Ok(bytes) = fs::read(&entities_file) {
-            acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let hits = nbt::parse_chunk_entity_items(nbt_bytes, &req.targets, req.min_count)?;
-                let rec = region_chunks
-                    .entry((cx, cz))
-                    .or_insert_with(|| ChunkRecord {
-                        world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
-                    });
-                for h in hits {
-                    rec.count += h.count;
-                    rec.entities += 1;
-                    acc.total_blocks += h.count;
-                    let dx = (h.x as f64) - req.origin_x;
-                    let dy = (h.y as f64) - req.origin_y;
-                    let dz = (h.z as f64) - req.origin_z;
-                    acc.update_nearest(NearestBlock {
-                        world: job.world.clone(),
-                        x: h.x,
-                        y: h.y,
-                        z: h.z,
-                        distance: (dx * dx + dy * dy + dz * dz).sqrt(),
-                    });
-                    acc.containers.push(ContainerHit {
-                        world: job.world.clone(),
-                        cx,
-                        cz,
-                        x: h.x,
-                        y: h.y,
-                        z: h.z,
-                        kind: h.kind,
-                        count: h.count,
-                        nested_count: h.nested_count,
+    if !prog.cancel.load(Ordering::Relaxed) {
+        if let Some(res) = read_region_file_bounded(&entities_file) {
+            match res {
+                Ok(bytes) => {
+                    acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                        let hits = nbt::parse_chunk_entity_items(nbt_bytes, &req.targets, req.min_count)?;
+                        let rec = region_chunks
+                            .entry((cx, cz))
+                            .or_insert_with(|| ChunkRecord {
+                                world: job.world.clone(),
+                                x: cx,
+                                z: cz,
+                                ..Default::default()
+                            });
+                        for h in hits {
+                            rec.count = rec.count.saturating_add(h.count);
+                            rec.entities = rec.entities.saturating_add(1);
+                            acc.total_blocks = acc.total_blocks.saturating_add(h.count);
+                            let dx = (h.x as f64) - req.origin_x;
+                            let dy = (h.y as f64) - req.origin_y;
+                            let dz = (h.z as f64) - req.origin_z;
+                            acc.update_nearest(NearestBlock {
+                                world: job.world.clone(),
+                                x: h.x,
+                                y: h.y,
+                                z: h.z,
+                                distance: (dx * dx + dy * dy + dz * dz).sqrt(),
+                            });
+                            acc.containers.push(ContainerHit {
+                                world: job.world.clone(),
+                                cx,
+                                cz,
+                                x: h.x,
+                                y: h.y,
+                                z: h.z,
+                                kind: h.kind,
+                                count: h.count,
+                                nested_count: h.nested_count,
+                            });
+                        }
+                        Ok(())
                     });
                 }
-                Ok(())
-            });
+                Err(_) => acc.corrupt_chunks += 1,
+            }
         }
     }
 
@@ -937,9 +989,9 @@ fn process_region_health(
     prog: &OfflineProgress,
     acc: &mut WorkerAcc,
 ) {
-    let bloat_kb = req.bloat_kb_override.unwrap_or(cfg.health_bloat_kb).max(1);
-    let bloat_bytes = bloat_kb * 1024;
-    let tile_bloat_bytes = cfg.health_tile_bloat_kb.max(1) * 1024;
+    let bloat_kb = req.bloat_kb_override.unwrap_or(cfg.health_bloat_kb).clamp(1, 65_536);
+    let bloat_bytes = bloat_kb.saturating_mul(1024);
+    let tile_bloat_bytes = cfg.health_tile_bloat_kb.clamp(1, 65_536).saturating_mul(1024);
 
     let mut per_chunk: BTreeMap<(i32, i32), HealthChunkInfo> = BTreeMap::new();
     let region_label = format!("region/r.{}.{}.mca", job.rx, job.rz);
@@ -1152,10 +1204,12 @@ fn process_region_health(
         }
 
         // 2) Granjas dormidas / acumulaciones de entidades o hoppers en chunks descargados
-        let lag_score = (info.rec.entities as f64) * cfg.entity_weight
-            + (info.rec.tiles as f64) * cfg.tile_weight
-            + (info.rec.hoppers as f64) * cfg.hopper_weight
-            + (info.rec.spawners as f64) * cfg.spawner_weight;
+        let lag_score = finite_or_zero(
+            (info.rec.entities as f64) * cfg.entity_weight
+                + (info.rec.tiles as f64) * cfg.tile_weight
+                + (info.rec.hoppers as f64) * cfg.hopper_weight
+                + (info.rec.spawners as f64) * cfg.spawner_weight,
+        );
         let is_lag_bomb = info.rec.entities >= cfg.health_entity_threshold
             || info.rec.tiles >= cfg.health_tile_threshold
             || info.rec.hoppers >= cfg.health_hopper_threshold
@@ -1818,31 +1872,39 @@ fn process_region_audit(
     };
     let mut seen_chunks: BTreeSet<(i32, i32)> = BTreeSet::new();
 
-    if region_file.is_file() {
-        if let Ok(bytes) = fs::read(region_file) {
-            acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let issues = nbt::parse_chunk_block_entity_audit(nbt_bytes, &rules)?;
-                seen_chunks.insert((cx, cz));
-                for issue in issues {
-                    record_audit_issue(&job.world, cx, cz, issue, acc);
-                }
-                Ok(())
-            });
+    if let Some(res) = read_region_file_bounded(region_file) {
+        match res {
+            Ok(bytes) => {
+                acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                    let issues = nbt::parse_chunk_block_entity_audit(nbt_bytes, &rules)?;
+                    seen_chunks.insert((cx, cz));
+                    for issue in issues {
+                        record_audit_issue(&job.world, cx, cz, issue, acc);
+                    }
+                    Ok(())
+                });
+            }
+            Err(_) => acc.corrupt_chunks += 1,
         }
     }
 
     let entities_dir = job.dim_dir.join("entities");
     let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
-    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
-        if let Ok(bytes) = fs::read(&entities_file) {
-            acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                let issues = nbt::parse_chunk_entity_audit(nbt_bytes, &rules)?;
-                seen_chunks.insert((cx, cz));
-                for issue in issues {
-                    record_audit_issue(&job.world, cx, cz, issue, acc);
+    if !prog.cancel.load(Ordering::Relaxed) {
+        if let Some(res) = read_region_file_bounded(&entities_file) {
+            match res {
+                Ok(bytes) => {
+                    acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                        let issues = nbt::parse_chunk_entity_audit(nbt_bytes, &rules)?;
+                        seen_chunks.insert((cx, cz));
+                        for issue in issues {
+                            record_audit_issue(&job.world, cx, cz, issue, acc);
+                        }
+                        Ok(())
+                    });
                 }
-                Ok(())
-            });
+                Err(_) => acc.corrupt_chunks += 1,
+            }
         }
     }
 

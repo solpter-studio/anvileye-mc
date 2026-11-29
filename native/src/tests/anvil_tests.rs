@@ -1287,3 +1287,92 @@ fn mc_26_3_string_palette_heterogeneous_palette_dimensions_and_players_data() {
     assert_eq!(sum.stack_count, 1);
     assert!(out_a.record.findings[0].detail.contains("diamond_spear"));
 }
+
+#[test]
+fn hardening_varfuzz_tag_end_dos_show_in_tooltip_path_traversal_and_webhook_crlf() {
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1) TAG_LIST(TAG_END=0, len=i32::MAX) no debe iterar 2.14 mil millones de veces (debe acabar en <10ms)
+    let mut dos = NbtBuf::new_root();
+    dos.tag_list_start("sections", 0, i32::MAX);
+    dos.tag_list_start("block_entities", 0, i32::MAX);
+    let dos_bytes = dos.finish();
+    let t0 = std::time::Instant::now();
+    let _ = parse_chunk_blocks(&dos_bytes, &["minecraft:stone".into()], 0, 0, -64, 64, 0.0, 0.0, 0.0).unwrap();
+    let _ = parse_chunk_block_entities(&dos_bytes).unwrap();
+    let _ = crate::nbt::parse_chunk_block_entity_items(&dos_bytes, &["minecraft:stone".into()], 1).unwrap();
+    assert!(t0.elapsed().as_millis() < 200, "TAG_LIST(TAG_END, i32::MAX) tardó demasiado");
+
+    // 2) show_in_tooltip: 0b en minecraft:enchantments (1.20.5-1.21.4) NO debe dar falso positivo en audit
+    let mut tip = NbtBuf::new_root();
+    tip.tag_list_start("block_entities", 10, 1);
+    tip.tag_str("id", "minecraft:chest");
+    tip.tag_int("x", 0);
+    tip.tag_int("y", 64);
+    tip.tag_int("z", 0);
+    tip.tag_list_start("Items", 10, 2);
+    // Item 0: espada legal con show_in_tooltip: 0b
+    tip.tag_str("id", "minecraft:diamond_sword");
+    tip.tag_int("count", 1);
+    tip.tag_compound_start("components");
+    tip.tag_compound_start("minecraft:enchantments");
+    tip.tag_byte("show_in_tooltip", 0);
+    tip.tag_compound_start("levels");
+    tip.tag_int("minecraft:sharpness", 5);
+    tip.end();
+    tip.end();
+    tip.end();
+    tip.end();
+    // Item 1: poción con amplifier TAG_INT negativo (-1) -> debe detectarse como CRITICAL
+    tip.tag_str("id", "minecraft:potion");
+    tip.tag_int("count", 1);
+    tip.tag_compound_start("components");
+    tip.tag_compound_start("minecraft:potion_contents");
+    tip.tag_list_start("custom_effects", 10, 1);
+    tip.tag_str("id", "minecraft:strength");
+    tip.tag_int("amplifier", -1);
+    tip.end();
+    tip.end();
+    tip.end();
+    tip.end();
+    tip.end(); // chest
+    let rules = crate::nbt::AuditRules {
+        banned_items: &[],
+        flag_spawn_eggs: false,
+        max_potion_amplifier: 4,
+    };
+    let issues = crate::nbt::parse_chunk_block_entity_audit(&tip.finish(), &rules).unwrap();
+    assert_eq!(issues.len(), 1, "solo debe reportar la poción negativa, no show_in_tooltip: {issues:?}");
+    assert_eq!(issues[0].category, "illegal_potion");
+
+    // 3) parse_region_filename rechaza coords extremas que desbordarían rx*32
+    assert_eq!(parse_region_filename("r.2147483647.0.mca"), None);
+    assert_eq!(parse_region_filename("r.-2147483648.0.mca"), None);
+
+    // 4) Path traversal en history_dir / export_dir y peso 1e308 sanitizados en EngineConfig
+    let cfg = EngineConfig::parse_tsv(
+        "history_dir\t../../escape_hist\n\
+         export_dir\t/tmp/abs_escape\n\
+         entity_weight\t1e308\n\
+         metrics_path\t/bad path?x=1\n\
+         watch_webhook_url\thttp://127.0.0.1:8080/a b\n",
+    );
+    assert_eq!(cfg.history_dir, "history");
+    assert_eq!(cfg.export_dir, "exports");
+    assert_eq!(cfg.entity_weight, 1e9);
+    assert_eq!(cfg.metrics_path, "/metrics");
+    assert!(cfg.watch_webhook_url.is_empty());
+
+    // 5) webhook::send_http_post rechaza CRLF y espacios
+    assert!(crate::webhook::send_http_post("http://127.0.0.1:9/a\r\nX: 1", "{}").is_err());
+    assert!(crate::webhook::send_http_post("http://127.0.0.1:9/a b", "{}").is_err());
+
+    // 6) exporter rechaza scan_id / scan_type con path traversal
+    let bad_rec = crate::model::ScanRecord {
+        scan_id: "../../evil".into(),
+        scan_type: "lag".into(),
+        ..Default::default()
+    };
+    let tmp = TempDir::new("exp-trav");
+    assert!(crate::exporter::export_record(&bad_rec, "json", tmp.path()).is_err());
+}

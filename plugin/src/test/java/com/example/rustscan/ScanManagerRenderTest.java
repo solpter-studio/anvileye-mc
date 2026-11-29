@@ -57,6 +57,7 @@ class ScanManagerRenderTest {
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
         when(world.getKey()).thenReturn(NamespacedKey.minecraft("overworld"));
+        when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(world.getHighestBlockYAt(anyInt(), anyInt())).thenReturn(63);
 
         Player player = mock(Player.class);
@@ -106,11 +107,13 @@ class ScanManagerRenderTest {
         World overworld = mock(World.class);
         when(overworld.getName()).thenReturn("world");
         when(overworld.getKey()).thenReturn(NamespacedKey.minecraft("overworld"));
+        when(overworld.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(overworld.getHighestBlockYAt(8, 8)).thenReturn(70);
 
         World nether = mock(World.class);
         when(nether.getName()).thenReturn("world_nether");
         when(nether.getKey()).thenReturn(NamespacedKey.minecraft("the_nether"));
+        when(nether.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(nether.getHighestBlockYAt(8, 8)).thenReturn(90);
 
         Player player = mock(Player.class);
@@ -171,6 +174,7 @@ class ScanManagerRenderTest {
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
         when(world.getKey()).thenReturn(NamespacedKey.minecraft("overworld"));
+        when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(world.getHighestBlockYAt(-24, 56)).thenReturn(70);
 
         Player player = mock(Player.class);
@@ -200,6 +204,7 @@ class ScanManagerRenderTest {
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
         when(world.getKey()).thenReturn(NamespacedKey.minecraft("overworld"));
+        when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(world.getHighestBlockYAt(8, 8)).thenReturn(63);
 
         Player player = mock(Player.class);
@@ -245,6 +250,7 @@ class ScanManagerRenderTest {
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
         when(world.getKey()).thenReturn(NamespacedKey.minecraft("overworld"));
+        when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
         when(world.getHighestBlockYAt(24, -8)).thenReturn(68);
 
         Player admin = mock(Player.class);

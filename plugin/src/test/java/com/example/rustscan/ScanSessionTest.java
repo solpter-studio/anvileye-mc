@@ -48,6 +48,10 @@ class ScanSessionTest {
             return null;
         });
         ScanManager mgr = mock(ScanManager.class);
+        doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(mgr).runOnMain(any(Runnable.class));
         when(plugin.scans()).thenReturn(mgr);
 
         config = new Config(plugin);

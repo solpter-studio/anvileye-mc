@@ -231,9 +231,19 @@ public final class ScanSession {
             return;
         }
 
-        String worldsCsv = String.join(",", targets.stream().map(t -> t.world.getName()).toList());
-        this.scanId = nativeApi.beginScan(
-                mode.name().toLowerCase(Locale.ROOT), targetLabel, worldsCsv, radius, totalChunks);
+        String worldsCsv = String.join(",", targets.stream().map(t -> cleanTsv(t.world.getName())).toList());
+        String startedId = nativeApi.beginScan(
+                mode.name().toLowerCase(Locale.ROOT), cleanTsv(targetLabel), worldsCsv, radius, totalChunks);
+        if (startedId == null || startedId.isEmpty() || startedId.startsWith("ERR")) {
+            error = "No se pudo iniciar sesión nativa: " + startedId;
+            done = true;
+            if (!isWatch) {
+                sender.sendMessage("§c[RustScan] " + error);
+                errorReported = true;
+            }
+            return;
+        }
+        this.scanId = startedId;
 
         if (isWatch) {
             plugin.getLogger().info("Escaneo watch " + scanId + " en worker asíncrono ("
@@ -527,6 +537,8 @@ public final class ScanSession {
             fail(e);
         } catch (ExecutionException e) {
             fail(e.getCause() != null ? e.getCause() : e);
+        } catch (java.util.concurrent.CancellationException e) {
+            fail(e);
         }
     }
 
@@ -550,24 +562,40 @@ public final class ScanSession {
     }
 
     public void finish() {
-        if (error != null) {
-            if (!errorReported && !isWatch) {
-                sender.sendMessage("§c[RustScan] Error: §f" + error);
-            }
-            return;
-        }
         long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;
         String id = scanId;
         int skipped = skippedChunks;
         int palSkipped = paletteSkippedChunks;
         boolean wasCancelled = cancelled;
 
-        worker.execute(() -> {
-            String out = nativeApi.finishScan(
-                    id, durationMs, skipped, palSkipped, wasCancelled, autoExport, isWatch, manualWatch);
-            plugin.getServer().getScheduler().runTask(plugin,
-                    () -> plugin.scans().renderNativeOutput(sender, out));
-        });
+        if (error != null) {
+            if (!errorReported && !isWatch) {
+                sender.sendMessage("§c[RustScan] Error: §f" + error);
+            }
+            // Limpia la sesión activa en Rust si llegó a iniciarse para evitar fugas en active_scans
+            if (id != null && !id.isEmpty() && !id.startsWith("ERR")) {
+                try {
+                    worker.execute(() -> nativeApi.finishScan(
+                            id, durationMs, skipped, palSkipped, true, false, isWatch, manualWatch));
+                } catch (RuntimeException ignored) {}
+            }
+            return;
+        }
+
+        try {
+            worker.execute(() -> {
+                String out = nativeApi.finishScan(
+                        id, durationMs, skipped, palSkipped, wasCancelled, autoExport, isWatch, manualWatch);
+                ScanManager mgr = plugin.scans();
+                if (mgr != null) {
+                    mgr.runOnMain(() -> mgr.renderNativeOutput(sender, out));
+                }
+            });
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static String cleanTsv(String s) {
+        return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
     }
 
     public void cancel() {

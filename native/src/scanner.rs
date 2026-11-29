@@ -1,4 +1,4 @@
-use crate::model::{ChunkRecord, EngineConfig, NearestBlock};
+use crate::model::{finite_or_zero, ChunkRecord, EngineConfig, NearestBlock};
 use std::collections::BTreeMap;
 
 pub struct BlockMatch {
@@ -73,17 +73,20 @@ fn update_best(
     oz: f64,
     best: &mut Option<(i32, i32, i32, f64)>,
 ) {
-    let y = min_y + (i / 256) as i32;
+    let y = min_y.saturating_add((i / 256) as i32);
     let rem = i % 256;
-    let z = chunk_z * 16 + (rem / 16) as i32;
-    let x = chunk_x * 16 + (rem % 16) as i32;
+    let z = chunk_z.saturating_mul(16).saturating_add((rem / 16) as i32);
+    let x = chunk_x.saturating_mul(16).saturating_add((rem % 16) as i32);
 
+    let ox = finite_or_zero(ox);
+    let oy = finite_or_zero(oy);
+    let oz = finite_or_zero(oz);
     let dx = x as f64 - ox;
     let dy = y as f64 - oy;
     let dz = z as f64 - oz;
     let d2 = dx * dx + dy * dy + dz * dz;
 
-    if best.map_or(true, |(_, _, _, bd)| d2 < bd) {
+    if d2.is_finite() && best.map_or(true, |(_, _, _, bd)| d2 < bd) {
         *best = Some((x, y, z, d2));
     }
 }
@@ -122,15 +125,21 @@ pub fn parse_tile_batch(input: &str) -> Result<TileBatchResult, String> {
                 let cz: i32 = parts[3]
                     .parse()
                     .map_err(|_| format!("línea {}: chunkZ inválido", line_no + 1))?;
-                origin.0 = parts[4]
-                    .parse()
-                    .map_err(|_| format!("línea {}: originX inválido", line_no + 1))?;
-                origin.1 = parts[5]
-                    .parse()
-                    .map_err(|_| format!("línea {}: originY inválido", line_no + 1))?;
-                origin.2 = parts[6]
-                    .parse()
-                    .map_err(|_| format!("línea {}: originZ inválido", line_no + 1))?;
+                origin.0 = finite_or_zero(
+                    parts[4]
+                        .parse()
+                        .map_err(|_| format!("línea {}: originX inválido", line_no + 1))?,
+                );
+                origin.1 = finite_or_zero(
+                    parts[5]
+                        .parse()
+                        .map_err(|_| format!("línea {}: originY inválido", line_no + 1))?,
+                );
+                origin.2 = finite_or_zero(
+                    parts[6]
+                        .parse()
+                        .map_err(|_| format!("línea {}: originZ inválido", line_no + 1))?,
+                );
 
                 let key = (world, cx, cz);
                 chunks.entry(key.clone()).or_insert(0);
@@ -232,8 +241,12 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                     return Err(format!("línea {}: CHUNK incompleto", line_no + 1));
                 }
                 let world = parts[1].to_string();
-                let x = num(2, "x")? as i32;
-                let z = num(3, "z")? as i32;
+                let x: i32 = parts[2]
+                    .parse()
+                    .map_err(|_| format!("línea {}: x inválido", line_no + 1))?;
+                let z: i32 = parts[3]
+                    .parse()
+                    .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
                 let total_entities = num(4, "entidades")?;
                 let total_tiles = num(5, "tiles")?;
 
@@ -245,8 +258,8 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                         z,
                         ..Default::default()
                     });
-                entry.entities += total_entities;
-                entry.tiles += total_tiles;
+                entry.entities = entry.entities.saturating_add(total_entities);
+                entry.tiles = entry.tiles.saturating_add(total_tiles);
             }
             "ENTITY" => {
                 if parts.len() < 6 {
@@ -254,15 +267,20 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                 }
                 let name = parts[4].to_string();
                 let count = num(5, "count")?;
-                *entity_totals.entry(name).or_insert(0) += count;
+                let slot = entity_totals.entry(name).or_insert(0);
+                *slot = slot.saturating_add(count);
             }
             "TILE" => {
                 if parts.len() < 6 {
                     return Err(format!("línea {}: TILE incompleto", line_no + 1));
                 }
                 let world = parts[1].to_string();
-                let x = num(2, "x")? as i32;
-                let z = num(3, "z")? as i32;
+                let x: i32 = parts[2]
+                    .parse()
+                    .map_err(|_| format!("línea {}: x inválido", line_no + 1))?;
+                let z: i32 = parts[3]
+                    .parse()
+                    .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
                 let name = parts[4].to_string();
                 let count = num(5, "count")?;
 
@@ -275,11 +293,12 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                         ..Default::default()
                     });
                 if name == "HOPPER" {
-                    entry.hoppers += count;
+                    entry.hoppers = entry.hoppers.saturating_add(count);
                 } else if name == "SPAWNER" {
-                    entry.spawners += count;
+                    entry.spawners = entry.spawners.saturating_add(count);
                 }
-                *tile_totals.entry(name).or_insert(0) += count;
+                let slot = tile_totals.entry(name).or_insert(0);
+                *slot = slot.saturating_add(count);
             }
             _ => {}
         }
@@ -288,10 +307,12 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
     let mut out_chunks: Vec<ChunkRecord> = chunks
         .into_values()
         .map(|mut c| {
-            c.score = c.entities as f64 * cfg.entity_weight
-                + c.tiles as f64 * cfg.tile_weight
-                + c.hoppers as f64 * cfg.hopper_weight
-                + c.spawners as f64 * cfg.spawner_weight;
+            c.score = finite_or_zero(
+                c.entities as f64 * cfg.entity_weight
+                    + c.tiles as f64 * cfg.tile_weight
+                    + c.hoppers as f64 * cfg.hopper_weight
+                    + c.spawners as f64 * cfg.spawner_weight,
+            );
             c
         })
         .collect();

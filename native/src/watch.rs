@@ -1,6 +1,6 @@
 use crate::analysis;
 use crate::metrics::MetricsRuntime;
-use crate::model::{now_millis, ChunkRecord, EngineConfig, ScanRecord};
+use crate::model::{clean_tsv, now_millis, ChunkRecord, EngineConfig, ScanRecord};
 use crate::webhook;
 
 /// Estado y lógica de evaluación del monitor de lag, ejecutado en Rust.
@@ -124,7 +124,8 @@ impl WatchEngine {
         let now = now_millis();
         if !manual
             && cfg.watch_cooldown_seconds > 0
-            && now.saturating_sub(self.last_alert_ms) < (cfg.watch_cooldown_seconds as u64) * 1000
+            && now.saturating_sub(self.last_alert_ms)
+                < (cfg.watch_cooldown_seconds as u64).saturating_mul(1000)
         {
             metrics.record_watch(result, false);
             return "OK\n".to_string();
@@ -172,18 +173,22 @@ impl WatchEngine {
             };
 
         let mut out = String::from("OK\n");
+        let clean_headline = clean_tsv(&headline);
         match &focus {
             Some(f) => out.push_str(&format!(
                 "ALERT\t{}\t{}\t{}\t{}\n",
-                f.world, f.x, f.z, headline
+                clean_tsv(&f.world),
+                f.x,
+                f.z,
+                clean_headline
             )),
-            None => out.push_str(&format!("ALERT\t\t0\t0\t{}\n", headline)),
+            None => out.push_str(&format!("ALERT\t\t0\t0\t{}\n", clean_headline)),
         }
 
         if !cfg.watch_webhook_url.is_empty() {
             let payload = webhook::build_alert_payload(
                 alert_type,
-                &headline,
+                &clean_headline,
                 result,
                 focus.as_ref(),
                 delta_score,
@@ -197,13 +202,14 @@ impl WatchEngine {
                         out.push_str(&format!("WARN\tWebhook respondió HTTP {code}\n"));
                     }
                     Err(e) => {
-                        out.push_str(&format!("WARN\tWebhook falló: {e}\n"));
+                        out.push_str(&format!("WARN\tWebhook falló: {}\n", clean_tsv(&e)));
                     }
                 }
             } else if cfg.watch_webhook_url.starts_with("https://") {
                 out.push_str(&format!(
                     "HTTPS_WEBHOOK\t{}\t{}\n",
-                    cfg.watch_webhook_url, payload
+                    clean_tsv(&cfg.watch_webhook_url),
+                    clean_tsv(&payload)
                 ));
             } else {
                 out.push_str("WARN\twatch.webhook-url debe comenzar con http:// o https://\n");

@@ -1,7 +1,7 @@
 use crate::analysis;
 use crate::exporter;
 use crate::metrics::MetricsData;
-use crate::model::{json_escape, ScanRecord};
+use crate::model::{finite_or_zero, json_escape, ScanRecord};
 
 pub fn render_overview_json(d: &MetricsData) -> String {
     let total_scans: u64 = d.scans_by_type.values().sum();
@@ -37,7 +37,7 @@ pub fn render_overview_json(d: &MetricsData) -> String {
         sb.push_str(&format!(
             "\"{}\":{{\"maxScore\":{:.2},\"entities\":{},\"tiles\":{}}}",
             json_escape(w),
-            sc,
+            finite_or_zero(*sc),
             ent,
             tiles
         ));
@@ -136,7 +136,7 @@ pub fn render_clusters_json(r: &ScanRecord) -> String {
             "{{\"world\":\"{}\",\"chunks\":{},\"totalValue\":{:.2},\"peakX\":{},\"peakZ\":{},\"minX\":{},\"maxX\":{},\"minZ\":{},\"maxZ\":{},\"entities\":{},\"tiles\":{},\"hoppers\":{},\"spawners\":{}}}",
             json_escape(&c.world),
             c.chunk_count,
-            c.total_value,
+            finite_or_zero(c.total_value),
             c.peak_x,
             c.peak_z,
             c.min_x,
@@ -202,9 +202,9 @@ pub fn render_diff_json(a: &ScanRecord, b: &ScanRecord) -> Result<String, String
             json_escape(&c.world),
             c.x,
             c.z,
-            c.before,
-            c.after,
-            c.delta,
+            finite_or_zero(c.before),
+            finite_or_zero(c.after),
+            finite_or_zero(c.delta),
             c.ent_delta,
             c.tile_delta
         ));

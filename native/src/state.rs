@@ -4,7 +4,8 @@ use crate::exporter;
 use crate::history::HistoryStore;
 use crate::metrics::MetricsRuntime;
 use crate::model::{
-    now_millis, AuditSummary, ChunkRecord, EngineConfig, HealthSummary, NearestBlock, ScanRecord,
+    clean_tsv, finite_or_zero, now_millis, AuditSummary, ChunkRecord, EngineConfig, HealthSummary,
+    NearestBlock, ScanRecord,
 };
 use crate::scanner;
 use crate::watch::WatchEngine;
@@ -569,7 +570,11 @@ impl EngineState {
             );
             out.push_str(&format!(
                 "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
-                h.world, h.x, h.y, h.z, line
+                clean_tsv(&h.world),
+                h.x,
+                h.y,
+                h.z,
+                clean_tsv(&line)
             ));
         }
     }
@@ -640,12 +645,19 @@ impl EngineState {
             if let (Some(x), Some(y), Some(z)) = (f.x, f.y, f.z) {
                 out.push_str(&format!(
                     "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
-                    f.world, x, y, z, line
+                    clean_tsv(&f.world),
+                    x,
+                    y,
+                    z,
+                    clean_tsv(&line)
                 ));
             } else {
                 out.push_str(&format!(
                     "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
-                    f.world, f.cx, f.cz, line
+                    clean_tsv(&f.world),
+                    f.cx,
+                    f.cz,
+                    clean_tsv(&line)
                 ));
             }
         }
@@ -726,12 +738,19 @@ impl EngineState {
             if let (Some(x), Some(y), Some(z)) = (f.x, f.y, f.z) {
                 out.push_str(&format!(
                     "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
-                    f.world, x, y, z, line
+                    clean_tsv(&f.world),
+                    x,
+                    y,
+                    z,
+                    clean_tsv(&line)
                 ));
             } else {
                 out.push_str(&format!(
                     "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
-                    f.world, f.cx, f.cz, line
+                    clean_tsv(&f.world),
+                    f.cx,
+                    f.cz,
+                    clean_tsv(&line)
                 ));
             }
         }
@@ -762,11 +781,19 @@ impl EngineState {
             };
             let line = format!(
                 "§7Más cercano: §f{}{}, {}, {} §7({:.1} bloques)",
-                where_str, n.x, n.y, n.z, n.distance
+                where_str,
+                n.x,
+                n.y,
+                n.z,
+                finite_or_zero(n.distance)
             );
             out.push_str(&format!(
                 "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
-                n.world, n.x, n.y, n.z, line
+                clean_tsv(&n.world),
+                n.x,
+                n.y,
+                n.z,
+                clean_tsv(&line)
             ));
         }
 
@@ -797,7 +824,10 @@ impl EngineState {
             );
             out.push_str(&format!(
                 "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
-                c.world, c.x, c.z, line
+                clean_tsv(&c.world),
+                c.x,
+                c.z,
+                clean_tsv(&line)
             ));
         }
     }
@@ -844,7 +874,10 @@ impl EngineState {
             );
             out.push_str(&format!(
                 "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
-                c.world, c.x, c.z, line
+                clean_tsv(&c.world),
+                c.x,
+                c.z,
+                clean_tsv(&line)
             ));
         }
     }
@@ -945,9 +978,22 @@ impl EngineState {
 
     fn relative_display(&self, full: &PathBuf) -> String {
         if let Ok(rel) = full.strip_prefix(&self.data_dir) {
-            format!("plugins/RustScan/{}", rel.to_string_lossy())
+            let comps: Vec<String> = self
+                .data_dir
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            let prefix = if comps.len() >= 2 && comps[comps.len() - 1] == "RustScan" {
+                format!("{}/{}", comps[comps.len() - 2], comps[comps.len() - 1])
+            } else {
+                "plugins/RustScan".to_string()
+            };
+            format!("{}/{}", prefix, clean_tsv(&rel.to_string_lossy()))
         } else {
-            full.to_string_lossy().into_owned()
+            clean_tsv(&full.to_string_lossy())
         }
     }
 }
@@ -985,7 +1031,7 @@ fn format_entities_summary(
         let items: Vec<String> = top
             .into_iter()
             .take(8)
-            .map(|(k, v)| format!("{k} {v}"))
+            .map(|(k, v)| format!("{} {v}", clean_tsv(k)))
             .collect();
         out.push_str(&format!("LINE\t§7Top: §f{}\n", items.join("§7, §f")));
     }

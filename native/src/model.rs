@@ -206,12 +206,12 @@ impl EngineConfig {
             };
             let val = parts.next().unwrap_or("").trim();
             match key {
-                "entity_weight" => cfg.entity_weight = parse_non_neg(val, cfg.entity_weight),
-                "tile_weight" => cfg.tile_weight = parse_non_neg(val, cfg.tile_weight),
-                "hopper_weight" => cfg.hopper_weight = parse_non_neg(val, cfg.hopper_weight),
-                "spawner_weight" => cfg.spawner_weight = parse_non_neg(val, cfg.spawner_weight),
+                "entity_weight" => cfg.entity_weight = parse_clamped_finite(val, cfg.entity_weight, 0.0, 1e9),
+                "tile_weight" => cfg.tile_weight = parse_clamped_finite(val, cfg.tile_weight, 0.0, 1e9),
+                "hopper_weight" => cfg.hopper_weight = parse_clamped_finite(val, cfg.hopper_weight, 0.0, 1e9),
+                "spawner_weight" => cfg.spawner_weight = parse_clamped_finite(val, cfg.spawner_weight, 0.0, 1e9),
                 "top_chunks" => {
-                    cfg.top_chunks = val.parse::<usize>().unwrap_or(cfg.top_chunks).max(1)
+                    cfg.top_chunks = val.parse::<usize>().unwrap_or(cfg.top_chunks).clamp(1, 500)
                 }
                 "history_max_entries" => {
                     cfg.history_max_entries = val
@@ -219,32 +219,48 @@ impl EngineConfig {
                         .unwrap_or(cfg.history_max_entries)
                         .clamp(1, 200)
                 }
-                "history_dir" if !val.is_empty() => cfg.history_dir = val.to_string(),
-                "export_dir" if !val.is_empty() => cfg.export_dir = val.to_string(),
+                "history_dir" if !val.is_empty() => {
+                    cfg.history_dir = sanitize_rel_dir(val, "history");
+                }
+                "export_dir" if !val.is_empty() => {
+                    cfg.export_dir = sanitize_rel_dir(val, "exports");
+                }
                 "watch_enabled" => cfg.watch_enabled = val == "true",
                 "watch_interval_seconds" => {
                     cfg.watch_interval_seconds = val
                         .parse::<i32>()
                         .unwrap_or(cfg.watch_interval_seconds)
-                        .max(5)
+                        .clamp(5, 86_400)
                 }
                 "watch_radius" => {
-                    cfg.watch_radius = val.parse::<i32>().unwrap_or(cfg.watch_radius).max(0)
+                    cfg.watch_radius = val.parse::<i32>().unwrap_or(cfg.watch_radius).clamp(0, 2048)
                 }
                 "watch_lag_threshold" => {
-                    cfg.watch_lag_threshold = parse_min_finite(val, cfg.watch_lag_threshold, 0.1)
+                    cfg.watch_lag_threshold = parse_clamped_finite(val, cfg.watch_lag_threshold, 0.1, 1e9)
                 }
                 "watch_delta_threshold" => {
                     cfg.watch_delta_threshold =
-                        parse_min_finite(val, cfg.watch_delta_threshold, 0.1)
+                        parse_clamped_finite(val, cfg.watch_delta_threshold, 0.1, 1e9)
                 }
                 "watch_cooldown_seconds" => {
-                    cfg.watch_cooldown_seconds =
-                        val.parse::<i64>().unwrap_or(cfg.watch_cooldown_seconds).max(0)
+                    cfg.watch_cooldown_seconds = val
+                        .parse::<i64>()
+                        .unwrap_or(cfg.watch_cooldown_seconds)
+                        .clamp(0, 86_400 * 30)
                 }
-                "watch_webhook_url" => cfg.watch_webhook_url = val.to_string(),
+                "watch_webhook_url" => {
+                    if val.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+                        cfg.watch_webhook_url.clear();
+                    } else {
+                        cfg.watch_webhook_url = val.to_string();
+                    }
+                }
                 "metrics_enabled" => cfg.metrics_enabled = val == "true",
-                "metrics_bind" if !val.is_empty() => cfg.metrics_bind = val.to_string(),
+                "metrics_bind" if !val.is_empty() => {
+                    if !val.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+                        cfg.metrics_bind = val.to_string();
+                    }
+                }
                 "metrics_port" => {
                     cfg.metrics_port = val
                         .parse::<u16>()
@@ -252,11 +268,15 @@ impl EngineConfig {
                         .clamp(1024, 65535)
                 }
                 "metrics_path" if !val.is_empty() => {
-                    cfg.metrics_path = if val.starts_with('/') {
-                        val.to_string()
+                    if val.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'?') {
+                        cfg.metrics_path = "/metrics".to_string();
                     } else {
-                        format!("/{val}")
-                    };
+                        cfg.metrics_path = if val.starts_with('/') {
+                            val.to_string()
+                        } else {
+                            format!("/{val}")
+                        };
+                    }
                 }
                 "metrics_web_enabled" => cfg.metrics_web_enabled = val != "false",
                 "metrics_auth_token" => cfg.metrics_auth_token = val.to_string(),
@@ -267,35 +287,38 @@ impl EngineConfig {
                         .clamp(1, 32);
                 }
                 "health_bloat_kb" => {
-                    cfg.health_bloat_kb = val.parse::<u64>().unwrap_or(cfg.health_bloat_kb).max(1);
+                    cfg.health_bloat_kb = val
+                        .parse::<u64>()
+                        .unwrap_or(cfg.health_bloat_kb)
+                        .clamp(1, 65_536);
                 }
                 "health_tile_bloat_kb" => {
                     cfg.health_tile_bloat_kb = val
                         .parse::<u64>()
                         .unwrap_or(cfg.health_tile_bloat_kb)
-                        .max(1);
+                        .clamp(1, 65_536);
                 }
                 "health_entity_threshold" => {
                     cfg.health_entity_threshold = val
                         .parse::<i64>()
                         .unwrap_or(cfg.health_entity_threshold)
-                        .max(1);
+                        .clamp(1, 1_000_000);
                 }
                 "health_tile_threshold" => {
                     cfg.health_tile_threshold = val
                         .parse::<i64>()
                         .unwrap_or(cfg.health_tile_threshold)
-                        .max(1);
+                        .clamp(1, 1_000_000);
                 }
                 "health_hopper_threshold" => {
                     cfg.health_hopper_threshold = val
                         .parse::<i64>()
                         .unwrap_or(cfg.health_hopper_threshold)
-                        .max(1);
+                        .clamp(1, 1_000_000);
                 }
                 "health_score_threshold" => {
                     cfg.health_score_threshold =
-                        parse_min_finite(val, cfg.health_score_threshold, 1.0);
+                        parse_clamped_finite(val, cfg.health_score_threshold, 1.0, 1e9);
                 }
                 "audit_banned_items" => {
                     if !val.is_empty() {
@@ -331,13 +354,56 @@ pub fn clean_tsv(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
-fn parse_non_neg(val: &str, default: f64) -> f64 {
-    parse_min_finite(val, default, 0.0)
+pub fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
 }
 
-fn parse_min_finite(val: &str, default: f64, min: f64) -> f64 {
+pub fn is_safe_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Restringe rutas de configuración (`history.directory`, `export.directory`) a subcarpetas
+/// relativas estrictamente dentro de `data_dir` (rechaza absolutas, `..`, `\` y prefijos).
+pub fn sanitize_rel_dir(raw: &str, default: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return default.to_string();
+    }
+    let mut parts = Vec::new();
+    for comp in std::path::Path::new(trimmed).components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() || s.contains('\t') || s.contains('\n') || s.contains('\r') {
+                    return default.to_string();
+                }
+                parts.push(s.into_owned());
+            }
+            std::path::Component::CurDir => {}
+            _ => return default.to_string(),
+        }
+    }
+    if parts.is_empty() {
+        default.to_string()
+    } else {
+        parts.join("/")
+    }
+}
+
+fn parse_clamped_finite(val: &str, default: f64, min: f64, max: f64) -> f64 {
     match val.parse::<f64>() {
-        Ok(v) if v.is_finite() => v.max(min),
+        Ok(v) if v.is_finite() => v.clamp(min, max),
         _ => default,
     }
 }

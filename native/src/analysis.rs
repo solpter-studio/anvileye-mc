@@ -1,4 +1,4 @@
-use crate::model::{ChunkRecord, ScanRecord};
+use crate::model::{clean_tsv, finite_or_zero, ChunkRecord, ScanRecord};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug)]
@@ -48,24 +48,24 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
     for k in entity_keys {
         let va = *a.entity_totals.get(k).unwrap_or(&0);
         let vb = *b.entity_totals.get(k).unwrap_or(&0);
-        let d = vb - va;
+        let d = vb.saturating_sub(va);
         if d != 0 {
             entity_deltas.push((k.clone(), va, vb, d));
         }
     }
-    entity_deltas.sort_by(|x, y| y.3.abs().cmp(&x.3.abs()).then(x.0.cmp(&y.0)));
+    entity_deltas.sort_by(|x, y| y.3.unsigned_abs().cmp(&x.3.unsigned_abs()).then(x.0.cmp(&y.0)));
 
     let mut tile_deltas = Vec::new();
     let tile_keys: BTreeSet<&String> = a.tile_totals.keys().chain(b.tile_totals.keys()).collect();
     for k in tile_keys {
         let va = *a.tile_totals.get(k).unwrap_or(&0);
         let vb = *b.tile_totals.get(k).unwrap_or(&0);
-        let d = vb - va;
+        let d = vb.saturating_sub(va);
         if d != 0 {
             tile_deltas.push((k.clone(), va, vb, d));
         }
     }
-    tile_deltas.sort_by(|x, y| y.3.abs().cmp(&x.3.abs()).then(x.0.cmp(&y.0)));
+    tile_deltas.sort_by(|x, y| y.3.unsigned_abs().cmp(&x.3.unsigned_abs()).then(x.0.cmp(&y.0)));
 
     let map_a: BTreeMap<(String, i32, i32), &ChunkRecord> = a
         .chunks
@@ -94,9 +94,9 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
         } else {
             (ca.map_or(0.0, |c| c.score), cb.map_or(0.0, |c| c.score))
         };
-        let dm = mb - ma;
-        let de = cb.map_or(0, |c| c.entities) - ca.map_or(0, |c| c.entities);
-        let dt = cb.map_or(0, |c| c.tiles) - ca.map_or(0, |c| c.tiles);
+        let dm = finite_or_zero(mb - ma);
+        let de = cb.map_or(0, |c| c.entities).saturating_sub(ca.map_or(0, |c| c.entities));
+        let dt = cb.map_or(0, |c| c.tiles).saturating_sub(ca.map_or(0, |c| c.tiles));
         if dm.abs() > 1e-6 || de != 0 || dt != 0 {
             chunk_deltas.push(ChunkDelta {
                 world: key.0,
@@ -205,7 +205,13 @@ pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_ch
                 signed_i64(c.tile_delta)
             )
         };
-        out.push_str(&format!("CLICK_CHUNK\t{}\t{}\t{}\t{}\n", c.world, c.x, c.z, line));
+        out.push_str(&format!(
+            "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
+            clean_tsv(&c.world),
+            c.x,
+            c.z,
+            clean_tsv(&line)
+        ));
     }
     out
 }
@@ -296,9 +302,11 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
             max_z = max_z.max(c.z);
 
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let nkey = (world.clone(), c.x + dx, c.z + dz);
-                if map.contains_key(&nkey) && visited.insert(nkey.clone()) {
-                    queue.push_back(nkey);
+                if let (Some(nx), Some(nz)) = (c.x.checked_add(dx), c.z.checked_add(dz)) {
+                    let nkey = (world.clone(), nx, nz);
+                    if map.contains_key(&nkey) && visited.insert(nkey.clone()) {
+                        queue.push_back(nkey);
+                    }
                 }
             }
         }
@@ -387,7 +395,10 @@ pub fn format_clusters_output(scan: &ScanRecord, clusters: &[ClusterInfo], top_c
         };
         out.push_str(&format!(
             "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
-            c.world, c.peak_x, c.peak_z, line
+            clean_tsv(&c.world),
+            c.peak_x,
+            c.peak_z,
+            clean_tsv(&line)
         ));
     }
     out
@@ -456,29 +467,44 @@ pub fn render_heatmap(
     }
 
     if max_val == 0.0 {
-        peak = ((min_x + max_x) / 2, (min_z + max_z) / 2);
+        peak = (min_x.midpoint(max_x), min_z.midpoint(max_z));
     }
 
-    let limit = max_size.clamp(3, 31);
-    if max_x - min_x + 1 > limit {
-        let orig_min_x = min_x;
+    let limit = max_size.clamp(3, 31) as i64;
+    if (max_x as i64) - (min_x as i64) + 1 > limit {
+        let orig_min_x = min_x as i64;
+        let orig_max_x = max_x as i64;
         let half = limit / 2;
-        min_x = (peak.0 - half).max(orig_min_x);
-        max_x = (min_x + limit - 1).min(max_x);
-        min_x = (max_x - limit + 1).max(orig_min_x);
+        let mut lx = (peak.0 as i64 - half).max(orig_min_x);
+        let rx = (lx + limit - 1).min(orig_max_x);
+        lx = (rx - limit + 1).max(orig_min_x);
+        min_x = lx as i32;
+        max_x = rx as i32;
     }
-    if max_z - min_z + 1 > limit {
-        let orig_min_z = min_z;
+    if (max_z as i64) - (min_z as i64) + 1 > limit {
+        let orig_min_z = min_z as i64;
+        let orig_max_z = max_z as i64;
         let half = limit / 2;
-        min_z = (peak.1 - half).max(orig_min_z);
-        max_z = (min_z + limit - 1).min(max_z);
-        min_z = (max_z - limit + 1).max(orig_min_z);
+        let mut lz = (peak.1 as i64 - half).max(orig_min_z);
+        let rz = (lz + limit - 1).min(orig_max_z);
+        lz = (rz - limit + 1).max(orig_min_z);
+        min_z = lz as i32;
+        max_z = rz as i32;
     }
 
     let mut out = String::from("OK\n");
     out.push_str(&format!(
         "HEADER\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\n",
-        world, min_x, max_x, min_z, max_z, max_val, peak.0, peak.1, scan.scan_id, scan.scan_type
+        clean_tsv(&world),
+        min_x,
+        max_x,
+        min_z,
+        max_z,
+        finite_or_zero(max_val),
+        peak.0,
+        peak.1,
+        clean_tsv(&scan.scan_id),
+        clean_tsv(&scan.scan_type)
     ));
 
     let mut cells = String::new();

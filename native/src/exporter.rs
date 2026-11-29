@@ -1,10 +1,13 @@
-use crate::model::{json_escape, ScanRecord};
+use crate::model::{finite_or_zero, is_safe_token, json_escape, ScanRecord};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Exporta un ScanRecord a JSON o CSV directamente desde Rust.
 pub fn export_record(record: &ScanRecord, format: &str, dir: &Path) -> Result<PathBuf, String> {
+    if !is_safe_token(&record.scan_id) || !is_safe_token(&record.scan_type) {
+        return Err("identificador de escaneo inválido para exportar".to_string());
+    }
     fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear directorio: {e}"))?;
 
     let is_csv = if format.eq_ignore_ascii_case("csv") {
@@ -82,7 +85,7 @@ pub fn to_json(r: &ScanRecord) -> String {
             c.x,
             c.z,
             c.count,
-            c.score,
+            finite_or_zero(c.score),
             c.entities,
             c.tiles,
             c.hoppers,
@@ -125,7 +128,7 @@ pub fn to_json(r: &ScanRecord) -> String {
                 f.cx,
                 f.cz,
                 f.nbt_bytes,
-                f.risk_score,
+                finite_or_zero(f.risk_score),
                 json_escape(&f.detail)
             ));
         }
@@ -188,7 +191,7 @@ pub fn to_csv(r: &ScanRecord) -> String {
                 sy,
                 sz,
                 f.nbt_bytes,
-                f.risk_score,
+                finite_or_zero(f.risk_score),
                 csv_cell(&f.detail)
             ));
         }
@@ -203,7 +206,7 @@ pub fn to_csv(r: &ScanRecord) -> String {
             c.x,
             c.z,
             c.count,
-            c.score,
+            finite_or_zero(c.score),
             c.entities,
             c.tiles,
             c.hoppers,

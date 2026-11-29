@@ -1,4 +1,4 @@
-use crate::model::{EngineConfig, ScanRecord};
+use crate::model::{finite_or_zero, EngineConfig, ScanRecord};
 use crate::web;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -92,7 +92,12 @@ impl MetricsRuntime {
 
         self.stop();
 
-        let addr = format!("{}:{}", cfg.metrics_bind, cfg.metrics_port);
+        let host_fmt = if cfg.metrics_bind.contains(':') && !cfg.metrics_bind.starts_with('[') {
+            format!("[{}]", cfg.metrics_bind)
+        } else {
+            cfg.metrics_bind.clone()
+        };
+        let addr = format!("{host_fmt}:{}", cfg.metrics_port);
         let listener = match TcpListener::bind(&addr) {
             Ok(l) => l,
             Err(e) => {
@@ -122,8 +127,8 @@ impl MetricsRuntime {
             self.active_port = cfg.metrics_port;
             self.active_path = cfg.metrics_path.clone();
             self.bound_endpoint = format!(
-                "http://{}:{}{}",
-                cfg.metrics_bind, cfg.metrics_port, cfg.metrics_path
+                "http://{host_fmt}:{}{}",
+                cfg.metrics_port, cfg.metrics_path
             );
             Some(format!(
                 "Métricas Prometheus activas en {} (motor Rust)",
@@ -559,7 +564,19 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
                 };
                 match csv_opt {
                     Some((sid, stype, body)) => {
-                        let extra = format!("Content-Disposition: attachment; filename=\"{sid}-{stype}.csv\"\r\n");
+                        let safe_sid: String = sid
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        let safe_type: String = stype
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .collect();
+                        let extra = format!(
+                            "Content-Disposition: attachment; filename=\"{}-{}.csv\"\r\n",
+                            if safe_sid.is_empty() { "scan" } else { &safe_sid },
+                            if safe_type.is_empty() { "data" } else { &safe_type }
+                        );
                         write_response_ext(
                             &mut stream,
                             "200 OK",
@@ -826,7 +843,7 @@ pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
             sb.push_str(&format!(
                 "rustscan_watch_max_chunk_score{{world=\"{}\"}} {:.2}\n",
                 prom_label(k),
-                v
+                finite_or_zero(*v)
             ));
         }
     }

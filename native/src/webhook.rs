@@ -1,4 +1,4 @@
-use crate::model::{json_escape, ChunkRecord, ScanRecord};
+use crate::model::{finite_or_zero, json_escape, ChunkRecord, ScanRecord};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -29,7 +29,7 @@ pub fn build_alert_payload(
     sb.push_str(&format!("\"totalEntities\":{},", result.total));
     sb.push_str(&format!("\"chunksScanned\":{},", result.chunks_scanned));
     if let Some(d) = delta_score {
-        sb.push_str(&format!("\"deltaScore\":{d:.2},"));
+        sb.push_str(&format!("\"deltaScore\":{:.2},", finite_or_zero(d)));
     }
     sb.push_str("\"hotspot\":");
     match hotspot {
@@ -39,7 +39,7 @@ pub fn build_alert_payload(
             json_escape(&h.world),
             h.x,
             h.z,
-            h.score,
+            finite_or_zero(h.score),
             h.entities,
             h.tiles,
             h.hoppers,
@@ -53,6 +53,9 @@ pub fn build_alert_payload(
 /// Envía un HTTP/1.1 POST JSON directamente desde Rust (std::net::TcpStream)
 /// para URLs `http://`. Devuelve el código HTTP recibido.
 pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("URL de webhook contiene espacios o caracteres de control".to_string());
+    }
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "solo http:// se envía directo por TcpStream".to_string())?;
@@ -61,15 +64,37 @@ pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
+    if authority.is_empty() {
+        return Err("host vacío en URL de webhook".to_string());
+    }
 
-    let (host, port): (&str, u16) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
+    let (host, port): (&str, u16) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open
+            .find(']')
+            .ok_or_else(|| format!("IPv6 inválido en URL: {authority}"))?;
+        let ipv6_host = &after_open[..close];
+        let tail = &after_open[close + 1..];
+        let p = if let Some(pstr) = tail.strip_prefix(':') {
+            pstr.parse::<u16>()
+                .map_err(|_| format!("puerto inválido en URL: {authority}"))?
+        } else if tail.is_empty() {
+            80
+        } else {
+            return Err(format!("autoridad IPv6 inválida en URL: {authority}"));
+        };
+        (ipv6_host, p)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (
             h,
             p.parse::<u16>()
                 .map_err(|_| format!("puerto inválido en URL: {authority}"))?,
-        ),
-        None => (authority, 80),
+        )
+    } else {
+        (authority, 80)
     };
+    if host.is_empty() {
+        return Err("host vacío en URL de webhook".to_string());
+    }
 
     let addr = (host, port)
         .to_socket_addrs()

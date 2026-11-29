@@ -37,6 +37,7 @@ public final class ScanManager {
     private final ExecutorService worker;
     private final HttpClient tlsClient;
     private final NativeBridge.Backend nativeApi;
+    private final Object scanLock = new Object();
     private Config config;
     private ScanSession active;
     private volatile boolean offlineActive;
@@ -59,7 +60,7 @@ public final class ScanManager {
         return FOLIA;
     }
 
-    private void runOnMain(Runnable task) {
+    void runOnMain(Runnable task) {
         if (shuttingDown) return;
         try {
             if (FOLIA) {
@@ -125,11 +126,23 @@ public final class ScanManager {
     }
 
     public boolean start(ScanSession session) {
-        if (active != null || offlineActive) return false;
-        active = session;
-        session.start();
-        scanCancel = runTimer(this::tick, 1L, 1L);
-        return true;
+        synchronized (scanLock) {
+            if (active != null || offlineActive || shuttingDown) return false;
+            active = session;
+        }
+        try {
+            session.start();
+            Runnable cancel = runTimer(this::tick, 1L, 1L);
+            synchronized (scanLock) {
+                scanCancel = cancel;
+            }
+            return true;
+        } catch (Throwable t) {
+            synchronized (scanLock) {
+                if (active == session) active = null;
+            }
+            throw t;
+        }
     }
 
     public boolean startOffline(
@@ -137,17 +150,19 @@ public final class ScanManager {
             String requestTsv,
             List<World> worldsToSave,
             String startMessage) {
-        if (active != null || offlineActive) return false;
-        offlineActive = true;
-        if (worldsToSave != null && !FOLIA) {
-            for (World w : worldsToSave) {
-                try {
-                    w.save();
-                } catch (UnsupportedOperationException ignored) {}
-            }
+        synchronized (scanLock) {
+            if (active != null || offlineActive || shuttingDown) return false;
+            offlineActive = true;
         }
-        sender.sendMessage(startMessage);
         try {
+            if (worldsToSave != null && !FOLIA) {
+                for (World w : worldsToSave) {
+                    try {
+                        w.save();
+                    } catch (Throwable ignored) {}
+                }
+            }
+            sender.sendMessage(startMessage);
             worker.execute(() -> {
                 String out;
                 try {
@@ -155,28 +170,46 @@ public final class ScanManager {
                 } catch (Throwable t) {
                     out = "ERR\t1\tError offline: " + t.getMessage();
                 } finally {
-                    offlineActive = false;
+                    synchronized (scanLock) {
+                        offlineActive = false;
+                    }
                 }
                 String finalOut = out;
                 runOnMain(() -> renderNativeOutput(sender, finalOut));
             });
+            return true;
         } catch (Throwable t) {
-            offlineActive = false;
+            synchronized (scanLock) {
+                offlineActive = false;
+            }
             sender.sendMessage("§c[RustScan] No se pudo iniciar el escaneo offline: " + t.getMessage());
             return true;
         }
-        return true;
     }
 
     private void tick() {
-        ScanSession session = active;
+        ScanSession session;
+        synchronized (scanLock) {
+            session = active;
+        }
         if (session == null) {
             cancelScanTask();
             return;
         }
-        session.tick();
+        try {
+            session.tick();
+        } catch (Throwable t) {
+            synchronized (scanLock) {
+                active = null;
+            }
+            cancelScanTask();
+            plugin.getLogger().severe("Error inesperado en tick de escaneo: " + t);
+            return;
+        }
         if (session.isDone()) {
-            active = null;
+            synchronized (scanLock) {
+                active = null;
+            }
             cancelScanTask();
             session.finish();
         }
@@ -220,10 +253,18 @@ public final class ScanManager {
     }
 
     public void runNative(CommandSender sender, Supplier<String> call) {
-        worker.execute(() -> {
-            String out = call.get();
-            runOnMain(() -> renderNativeOutput(sender, out));
-        });
+        try {
+            worker.execute(() -> {
+                String out;
+                try {
+                    out = call.get();
+                } catch (Throwable t) {
+                    out = "ERR\t1\t" + t.getMessage();
+                }
+                String finalOut = out;
+                runOnMain(() -> renderNativeOutput(sender, finalOut));
+            });
+        } catch (RuntimeException ignored) {}
     }
 
     public void export(CommandSender sender, String scanId, String format) {
@@ -257,10 +298,18 @@ public final class ScanManager {
     public void heatmap(CommandSender sender, String scanId, String worldFilter) {
         String id = scanId == null ? "" : scanId;
         String w = worldFilter == null ? "" : worldFilter;
-        worker.execute(() -> {
-            String out = NativeBridge.getHeatmap(id, w);
-            runOnMain(() -> renderHeatmap(sender, out));
-        });
+        try {
+            worker.execute(() -> {
+                String out;
+                try {
+                    out = NativeBridge.getHeatmap(id, w);
+                } catch (Throwable t) {
+                    out = "ERR\t1\t" + t.getMessage();
+                }
+                String finalOut = out;
+                runOnMain(() -> renderHeatmap(sender, finalOut));
+            });
+        } catch (RuntimeException ignored) {}
     }
 
     public List<String> historyIds() {
@@ -277,6 +326,12 @@ public final class ScanManager {
     }
 
     public void triggerWatch(CommandSender initiator, boolean manual) {
+        if (FOLIA) {
+            if (manual && initiator != null) {
+                initiator.sendMessage("§e[RustScan] Watch en vivo no está soportado en Folia; usa §f/rscan offline lag§e.");
+            }
+            return;
+        }
         List<World> worlds = new ArrayList<>();
         if (config.watchWorlds.isEmpty()) {
             for (World w : Bukkit.getWorlds()) {
@@ -372,25 +427,33 @@ public final class ScanManager {
                 case "WARN" -> { if (p.length >= 2) plugin.getLogger().warning(p[1]); }
                 case "CLICK_LOC" -> {
                     if (p.length >= 6) {
-                        sendClickableLocation(sender, p[5], Bukkit.getWorld(p[1]),
-                                Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4]));
+                        Integer x = parseIntSafe(p[2]), y = parseIntSafe(p[3]), z = parseIntSafe(p[4]);
+                        if (x != null && y != null && z != null) {
+                            sendClickableLocation(sender, p[5], Bukkit.getWorld(p[1]), x, y, z);
+                        } else {
+                            sender.sendMessage(p[5]);
+                        }
                     }
                 }
                 case "CLICK_CHUNK" -> {
                     if (p.length >= 5) {
-                        sendClickableChunk(sender, p[4], p[1],
-                                Integer.parseInt(p[2]), Integer.parseInt(p[3]));
+                        Integer cx = parseIntSafe(p[2]), cz = parseIntSafe(p[3]);
+                        if (cx != null && cz != null) {
+                            sendClickableChunk(sender, p[4], p[1], cx, cz);
+                        } else {
+                            sender.sendMessage(p[4]);
+                        }
                     }
                 }
                 case "ALERT" -> {
                     if (p.length >= 5) {
                         plugin.getLogger().warning(p[4]);
                         String colored = "§c" + p[4];
+                        Integer cx = parseIntSafe(p[2]), cz = parseIntSafe(p[3]);
                         for (Player pl : Bukkit.getOnlinePlayers()) {
                             if (!pl.hasPermission("rustscan.alerts")) continue;
-                            if (!p[1].isEmpty()) {
-                                sendClickableChunk(pl, colored, p[1],
-                                        Integer.parseInt(p[2]), Integer.parseInt(p[3]));
+                            if (!p[1].isEmpty() && cx != null && cz != null) {
+                                sendClickableChunk(pl, colored, p[1], cx, cz);
                             } else {
                                 pl.sendMessage(colored);
                             }
@@ -398,7 +461,9 @@ public final class ScanManager {
                     }
                 }
                 case "HTTPS_WEBHOOK" -> {
-                    if (p.length >= 3 && httpsWebhookHandler != null) httpsWebhookHandler.accept(p[1], p[2]);
+                    if (p.length >= 3 && httpsWebhookHandler != null && p[1].startsWith("https://")) {
+                        httpsWebhookHandler.accept(p[1], p[2]);
+                    }
                 }
                 default -> {}
             }
@@ -428,7 +493,9 @@ public final class ScanManager {
         if (header == null) return;
 
         String worldName = header[1];
-        int minX = Integer.parseInt(header[2]);
+        Integer minXObj = parseIntSafe(header[2]);
+        if (minXObj == null) return;
+        int minX = minXObj;
         sender.sendMessage("§b[RustScan] §fHeatmap §e" + worldName
                 + " §7(id " + header[9] + ", " + header[10]
                 + ", X " + header[2] + ".." + header[3] + ", Z " + header[4] + ".." + header[5]
@@ -437,22 +504,47 @@ public final class ScanManager {
         if (sender instanceof Player player) {
             World world = Bukkit.getWorld(worldName);
             for (String[] row : rows) {
-                int z = Integer.parseInt(row[1]);
+                Integer zObj = parseIntSafe(row[1]);
+                if (zObj == null) continue;
+                int z = zObj;
                 String[] lvls = row[3].split(",");
                 Component line = Component.text(String.format(Locale.ROOT, "Z%3d ", z), NamedTextColor.GRAY);
                 for (int i = 0; i < lvls.length; i++) {
+                    Integer lvl = parseIntSafe(lvls[i]);
                     line = line.append(heatmapCell(player, world, worldName,
-                            minX + i, z, Integer.parseInt(lvls[i]), cells.get((minX + i) + ":" + z)));
+                            minX + i, z, lvl != null ? lvl : 0, cells.get((minX + i) + ":" + z)));
                 }
                 player.sendMessage(line);
             }
             sender.sendMessage("§7Leyenda: §8. §70 · §a■ §7bajo · §e■ §7medio · §6■ §7alto · §c■ §7pico (click para TP)");
         } else {
             for (String[] row : rows) {
-                sender.sendMessage(String.format(Locale.ROOT, "Z%3d | %s |", Integer.parseInt(row[1]), row[2]));
+                Integer zObj = parseIntSafe(row[1]);
+                if (zObj != null) {
+                    sender.sendMessage(String.format(Locale.ROOT, "Z%3d | %s |", zObj, row[2]));
+                }
             }
             sender.sendMessage("§7Leyenda: . 0 · ░ bajo · ▒ medio · ▓ alto · █ pico");
         }
+    }
+
+    private static Integer parseIntSafe(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static int safeSurfaceY(World world, int cx, int cz, int bx, int bz) {
+        if (world == null || FOLIA) return 64;
+        try {
+            if (world.isChunkLoaded(cx, cz)) {
+                return world.getHighestBlockYAt(bx, bz) + 1;
+            }
+        } catch (Throwable ignored) {}
+        return 64;
     }
 
     static Component heatmapCell(
@@ -467,9 +559,9 @@ public final class ScanManager {
         };
         Component cell = Component.text(lvl == 0 ? "." : "■", color);
         if (world != null) {
-            int bx = cx * 16 + 8;
-            int bz = cz * 16 + 8;
-            int by = world.getHighestBlockYAt(bx, bz) + 1;
+            int bx = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cx * 16L + 8L));
+            int bz = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cz * 16L + 8L));
+            int by = safeSurfaceY(world, cx, cz, bx, bz);
             String cmd = player.getWorld().equals(world)
                     ? "/tp " + bx + " " + by + " " + bz
                     : "/execute in " + world.getKey() + " run tp @s " + bx + " " + by + " " + bz;
@@ -489,9 +581,9 @@ public final class ScanManager {
             return;
         }
         World w = Bukkit.getWorld(worldName);
-        int bx = cx * 16 + 8;
-        int bz = cz * 16 + 8;
-        int by = w != null ? w.getHighestBlockYAt(bx, bz) + 1 : 64;
+        int bx = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cx * 16L + 8L));
+        int bz = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cz * 16L + 8L));
+        int by = safeSurfaceY(w, cx, cz, bx, bz);
         sendClickableLocation(sender, legacy, w, bx, by, bz);
     }
 
