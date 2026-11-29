@@ -88,6 +88,7 @@ fn update_best(
     }
 }
 
+#[derive(Debug)]
 pub struct TileBatchResult {
     pub total: i64,
     pub nearest: Option<NearestBlock>,

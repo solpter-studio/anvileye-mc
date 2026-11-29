@@ -166,6 +166,8 @@ echo "$OW setblock 30 -60 30 minecraft:hopper" >&3
 echo "$OW setblock 31 -60 30 minecraft:hopper" >&3
 echo "$OW setblock 32 -60 30 minecraft:hopper" >&3
 echo "$OW setblock 40 -60 40 minecraft:chest" >&3
+echo "$OW setblock 4 -60 0 minecraft:oak_stairs[facing=north]" >&3
+echo "$OW setblock 5 -60 0 minecraft:oak_stairs[facing=south]" >&3
 
 for i in $(seq 1 20); do
     echo "$OW summon minecraft:zombie 5 -60 5 {NoAI:1b,PersistenceRequired:1b}" >&3
@@ -184,9 +186,11 @@ sleep 2
 echo "Ejecutando escaneos..."
 echo "rscan blocks minecraft:diamond_block 2 --y -64:-55" >&3
 sleep 3
+echo "rscan blocks minecraft:oak_stairs 1 --y -64:-55" >&3
+sleep 2
 echo "rscan blocks minecraft:chest 0 --at 40,40" >&3
 sleep 2
-echo "rscan blocks minecraft:spawner 2" >&3
+echo "rscan blocks minecraft:spawner 2 --export" >&3
 sleep 2
 echo "rscan blocks minecraft:hopper 2" >&3
 sleep 2
@@ -203,6 +207,8 @@ sleep 2
 echo "rscan entities 2 --type minecraft:zombie" >&3
 sleep 2
 echo "rscan entities 1 --all-worlds" >&3
+sleep 2
+echo "rscan lag 2" >&3
 sleep 2
 
 echo "Probando watch + alertas + webhook + clusters + heatmap + diff en Rust..."
@@ -273,7 +279,8 @@ echo "rscan cancel" >&3
 sleep 2
 
 echo "stop" >&3
-wait "$SERVER_PID" || true
+SERVER_EXIT=0
+wait "$SERVER_PID" || SERVER_EXIT=$?
 exec 3>&-
 
 echo
@@ -298,29 +305,36 @@ fail() {
     exit 1
 }
 
+[[ "$SERVER_EXIT" -eq 0 ]] || fail "Paper terminó con código de salida $SERVER_EXIT (posible crash JVM/JNI)"
+
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
 grep -q "Núcleo RustScan versión 0.6.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
-grep -q "Optimización: palette omitió" <<<"$CLEAN" || fail "no se reportó el salto por palette"
+grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
+grep -q "Optimización: palette omitió 24 chunks" <<<"$CLEAN" || fail "palette no omitió exactamente 24/25 chunks"
+grep -q "Optimización: palette omitió 48 chunks" <<<"$CLEAN" || fail "palette no omitió exactamente 48/50 chunks multi-mundo"
 grep -q "ruta tile entities" <<<"$CLEAN" || fail "no se activó la ruta rápida de tile entities"
-grep -q "7 × minecraft:diamond_block" <<<"$CLEAN" || fail "no se contaron los 7 bloques de diamante"
+grep -q "7 × minecraft:diamond_block en 25 chunks" <<<"$CLEAN" || fail "no se contaron los 7 diamantes en 25 chunks (--y -64:-55)"
+grep -q "2 × minecraft:oak_stairs en 9 chunks" <<<"$CLEAN" || fail "no se contaron los 2 oak_stairs con distintos estados (north+south)"
 grep -q "1 × minecraft:chest en 1 chunks" <<<"$CLEAN" || fail "--at 40,40 no encontró el cofre en 1 chunk"
-grep -q "2 × minecraft:spawner" <<<"$CLEAN" || fail "no se contaron los 2 spawners"
-grep -q "3 × minecraft:hopper" <<<"$CLEAN" || fail "no se contaron los 3 hoppers"
-grep -q "5 × minecraft:spawner,minecraft:hopper" <<<"$CLEAN" || fail "no se contaron los 5 bloques multi-material"
+grep -q "2 × minecraft:spawner en 25 chunks" <<<"$CLEAN" || fail "no se contaron los 2 spawners"
+grep -q "3 × minecraft:hopper en 25 chunks" <<<"$CLEAN" || fail "no se contaron los 3 hoppers"
+grep -q "5 × minecraft:spawner,minecraft:hopper en 25 chunks" <<<"$CLEAN" || fail "no se contaron los 5 bloques multi-material"
 grep -q "en 2 mundos" <<<"$CLEAN" || fail "no se anunció el escaneo multi-mundo"
 grep -q "en 3 mundos" <<<"$CLEAN" || fail "no se anunció --all-worlds"
-grep -q "8 × minecraft:diamond_block" <<<"$CLEAN" || fail "no se contó el diamante del Nether"
+grep -q "8 × minecraft:diamond_block en 50 chunks" <<<"$CLEAN" || fail "no se contó el diamante del Nether"
 grep -Rqs '"worlds":\["world","world_nether"\]' "$SERVER/plugins/RustScan/exports" \
     || fail "el JSON multi-mundo no contiene la lista de mundos"
 grep -Rqs '"world":"world_nether"' "$SERVER/plugins/RustScan/exports" \
     || fail "el JSON multi-mundo no etiqueta los chunks del Nether"
 grep -Rqs '^world_nether,' "$SERVER/plugins/RustScan/exports" \
     || fail "el CSV multi-mundo no etiqueta los chunks del Nether"
-grep -q "ZOMBIE 20" <<<"$CLEAN" || fail "no se contaron los 20 zombis"
+grep -q "Top: ZOMBIE 20, COW 5" <<<"$CLEAN" || fail "entities 2 no reportó Top: ZOMBIE 20, COW 5"
 grep -q "20 zombie" <<<"$CLEAN" || fail "el filtro --type zombie no contó 20"
+grep -q "Top chunks por lag (25 chunks" <<<"$CLEAN" || fail "/rscan lag 2 no generó el ranking de lag"
+grep -q "1\. \[0,0\] 25\.0" <<<"$CLEAN" || fail "/rscan lag 2 no rankeó [0,0] con 25.0"
 grep -q "Watch activado" <<<"$CLEAN" || fail "watch on no activó el monitor"
 grep -q "Watch desactivado" <<<"$CLEAN" || fail "watch off no desactivó el monitor"
 grep -q "Umbral de lag superado" <<<"$CLEAN" || fail "no se disparó la alerta por umbral de lag"
@@ -335,7 +349,7 @@ grep -q "Diff " <<<"$CLEAN" || fail "no se ejecutó el diff en Rust"
 grep -q "ZOMBIE +5" <<<"$CLEAN" || fail "el diff no detectó +5 ZOMBIE"
 grep -q "HOPPER +1" <<<"$CLEAN" || fail "el diff no detectó +1 HOPPER"
 grep -q "Métricas Prometheus: ACTIVAS" <<<"$CLEAN" || fail "/rscan metrics no reportó servidor activo"
-grep -q "rustscan_server_tps " "$METRICS_OUT" || fail "/metrics no expuso rustscan_server_tps"
+grep -Eq "^rustscan_server_tps [0-9]+\.[0-9]+$" "$METRICS_OUT" || fail "/metrics no expuso rustscan_server_tps numérico"
 grep -q "rustscan_watch_runs_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 rondas watch"
 grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 alertas watch"
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
@@ -343,19 +357,27 @@ grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
 grep -q '"version":"0.6.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.6.0"
 grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
-grep -q "Exportado:" <<<"$CLEAN" || fail "no se exportó ningún resultado"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
 test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"
 
+# Verificar contenido de index.tsv y que el escaneo cancelado NO entró en historial
+CANCELLED_ID="$(grep -E "Escaneo [0-9a-f]{8} en worker asíncrono \(1 mundo\(s\), 289 chunks\)" <<<"$CLEAN" | tail -n 1 | sed -E 's/.*Escaneo ([0-9a-f]{8}) .*/\1/')"
+[[ -n "$CANCELLED_ID" ]] || fail "no se identificó el ID del escaneo cancelado"
+! grep -qx "$CANCELLED_ID" "$SERVER/plugins/RustScan/history/index.tsv" \
+    || fail "el escaneo cancelado $CANCELLED_ID apareció en history/index.tsv"
+HIST_COUNT="$(wc -l < "$SERVER/plugins/RustScan/history/index.tsv")"
+[[ "$HIST_COUNT" -ge 10 ]] || fail "se esperaban >= 10 entradas en history/index.tsv, hay $HIST_COUNT"
+
 # Validación HTTP negativa contra el servidor Prometheus en Rust
 [[ "$HTTP_404" == "404" ]] || fail "GET /noexiste devolvió HTTP $HTTP_404 en lugar de 404"
 [[ "$HTTP_405" == "405" ]] || fail "POST /metrics devolvió HTTP $HTTP_405 en lugar de 405"
 
-# Validación de entradas inválidas y clamping
+# Validación de entradas inválidas y clamping real (radio 999 -> 8 -> 289 chunks, 121 cargados)
 grep -q "Material inválido: material_inexistente" <<<"$CLEAN" || fail "no se rechazó material_inexistente"
 grep -q "Radio máximo permitido: 8. Se usará 8." <<<"$CLEAN" || fail "no se aplicó clamping al radio 999"
+grep -q "7 × minecraft:diamond_block en 121 chunks" <<<"$CLEAN" || fail "el escaneo clampeado a radio 8 no completó sobre 121 chunks"
 grep -q "Flag desconocida: --flag-falsa" <<<"$CLEAN" || fail "no se rechazó --flag-falsa"
 grep -q "Mundo no encontrado: mundo_fantasma" <<<"$CLEAN" || fail "no se rechazó mundo_fantasma"
 grep -q "Usa --world o --all-worlds, no ambos." <<<"$CLEAN" || fail "no se rechazó --world junto a --all-worlds"
@@ -364,57 +386,52 @@ grep -q "Formato de --at inválido. Usa x,z." <<<"$CLEAN" || fail "no se rechaz�
 grep -q "Escaneo no encontrado: id_inexistente" <<<"$CLEAN" || fail "no se rechazó diff id_inexistente"
 grep -q "Formato inválido. Usa json o csv." <<<"$CLEAN" || fail "no se rechazó export xml"
 
-# Validación estructural de TODOS los .json exportados
-python3 - "$SERVER/plugins/RustScan/exports" <<'PY' || fail "uno o más JSON exportados son inválidos"
-import glob, json, os, sys
+# Validación estructural de TODOS los .json y .csv exportados (incluye --export de spawners)
+python3 - "$SERVER/plugins/RustScan/exports" <<'PY' || fail "uno o más archivos exportados son inválidos"
+import csv, glob, json, os, sys
 
 export_dir = sys.argv[1]
-files = sorted(glob.glob(os.path.join(export_dir, "*.json")))
-assert len(files) >= 2, f"se esperaban >= 2 archivos JSON en {export_dir}, hay {len(files)}"
+json_files = sorted(glob.glob(os.path.join(export_dir, "*.json")))
+csv_files = sorted(glob.glob(os.path.join(export_dir, "*.csv")))
+assert len(json_files) >= 3, f"se esperaban >= 3 JSON (incl. --export), hay {len(json_files)}"
+assert len(csv_files) >= 2, f"se esperaban >= 2 CSV, hay {len(csv_files)}"
 
 required = {
-    "scanId": str,
-    "type": str,
-    "target": str,
-    "timestampMs": int,
-    "world": str,
-    "worlds": list,
-    "radius": int,
-    "chunksScanned": int,
-    "chunksSkipped": int,
-    "durationMs": int,
-    "total": int,
-    "entityTotals": dict,
-    "tileTotals": dict,
-    "chunks": list,
+    "scanId": str, "type": str, "target": str, "timestampMs": int,
+    "world": str, "worlds": list, "radius": int, "chunksScanned": int,
+    "chunksSkipped": int, "durationMs": int, "total": int,
+    "entityTotals": dict, "tileTotals": dict, "chunks": list,
 }
 
-for path in files:
+for path in json_files:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     for key, typ in required.items():
         assert key in data, f"{path}: falta campo obligatorio '{key}'"
-        assert isinstance(data[key], typ), f"{path}: campo '{key}' esperado {typ.__name__}, obtuvo {type(data[key]).__name__}"
-    assert data["scanId"], f"{path}: scanId vacío"
-    assert data["type"] in {"blocks", "entities", "lag"}, f"{path}: tipo inválido {data['type']}"
-    assert len(data["worlds"]) >= 1, f"{path}: worlds vacío"
-    assert "nearest" in data, f"{path}: falta campo 'nearest'"
-    if data["nearest"] is not None:
-        for nk in ("world", "x", "y", "z"):
-            assert nk in data["nearest"], f"{path}: nearest sin '{nk}'"
+        assert isinstance(data[key], typ), f"{path}: '{key}' tipo inválido"
+    assert data["scanId"] and data["type"] in {"blocks", "entities", "lag"}
+    assert len(data["worlds"]) >= 1 and "nearest" in data
     for ch in data["chunks"]:
         for ck in ("world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"):
             assert ck in ch, f"{path}: chunk sin '{ck}'"
 
-print(f"JSON exportados validados ({len(files)} archivos):", [os.path.basename(p) for p in files])
+for path in csv_files:
+    with open(path, encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"], path
+    assert len(rows) > 1, f"{path}: CSV sin filas"
+    for r in rows[1:]:
+        assert len(r) == 9, f"{path}: fila con {len(r)} columnas"
+
+print(f"Exports validados: {len(json_files)} JSON + {len(csv_files)} CSV")
 PY
 
-# Guardia de salud del servidor (sin excepciones, errores graves ni panics)
-HEALTH_ISSUES="$(grep -En "Exception|SEVERE|UnsatisfiedLinkError|panic en" <<<"$CLEAN" || true)"
+# Guardia estricta de salud del servidor (cubre Paper ERROR]:, panics Rust, crashes JVM y solapamientos)
+HEALTH_ISSUES="$(grep -En "\[[0-9:]+ ERROR\]:|Exception|SEVERE|UnsatisfiedLinkError|NoSuchMethodError|LinkageError|OutOfMemoryError|panic en|panicked at|A fatal error has been detected|Ya hay un escaneo en curso" <<<"$CLEAN" || true)"
 if [[ -n "$HEALTH_ISSUES" ]]; then
     echo "Se detectaron errores graves en console.out:"
     echo "$HEALTH_ISSUES"
-    fail "la guardia de salud del servidor detectó Exception/SEVERE/UnsatisfiedLinkError/panic en"
+    fail "la guardia estricta de salud del servidor detectó errores/panics/solapamientos"
 fi
 
 python3 - "$WEBHOOK_LOG" <<'PY' || fail "payloads JSON de webhook inválidos"

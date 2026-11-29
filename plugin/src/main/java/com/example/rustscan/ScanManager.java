@@ -251,7 +251,7 @@ public final class ScanManager {
         }
     }
 
-    private void renderHeatmap(CommandSender sender, String output) {
+    static void renderHeatmap(CommandSender sender, String output) {
         if (output == null || output.isEmpty() || output.startsWith("ERR")) {
             sender.sendMessage("§c[RustScan] Error en heatmap: §f" + output);
             return;
@@ -296,7 +296,7 @@ public final class ScanManager {
         }
     }
 
-    private static Component heatmapCell(
+    static Component heatmapCell(
             Player player, World world, String worldName, int cx, int cz, int lvl, String[] info) {
         if (lvl < 0) return Component.text(" ", NamedTextColor.DARK_GRAY);
         NamedTextColor color = switch (lvl) {
@@ -324,7 +324,7 @@ public final class ScanManager {
         return cell;
     }
 
-    private static void sendClickableChunk(CommandSender sender, String legacy, String worldName, int cx, int cz) {
+    static void sendClickableChunk(CommandSender sender, String legacy, String worldName, int cx, int cz) {
         if (!(sender instanceof Player)) {
             sender.sendMessage(legacy);
             return;
@@ -336,7 +336,7 @@ public final class ScanManager {
         sendClickableLocation(sender, legacy, w, bx, by, bz);
     }
 
-    private static void sendClickableLocation(CommandSender sender, String legacy, World world, int x, int y, int z) {
+    static void sendClickableLocation(CommandSender sender, String legacy, World world, int x, int y, int z) {
         if (!(sender instanceof Player player) || world == null) {
             sender.sendMessage(legacy);
             return;

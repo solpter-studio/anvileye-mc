@@ -106,10 +106,10 @@ impl EngineConfig {
             };
             let val = parts.next().unwrap_or("").trim();
             match key {
-                "entity_weight" => cfg.entity_weight = val.parse().unwrap_or(cfg.entity_weight),
-                "tile_weight" => cfg.tile_weight = val.parse().unwrap_or(cfg.tile_weight),
-                "hopper_weight" => cfg.hopper_weight = val.parse().unwrap_or(cfg.hopper_weight),
-                "spawner_weight" => cfg.spawner_weight = val.parse().unwrap_or(cfg.spawner_weight),
+                "entity_weight" => cfg.entity_weight = parse_non_neg(val, cfg.entity_weight),
+                "tile_weight" => cfg.tile_weight = parse_non_neg(val, cfg.tile_weight),
+                "hopper_weight" => cfg.hopper_weight = parse_non_neg(val, cfg.hopper_weight),
+                "spawner_weight" => cfg.spawner_weight = parse_non_neg(val, cfg.spawner_weight),
                 "top_chunks" => {
                     cfg.top_chunks = val.parse::<usize>().unwrap_or(cfg.top_chunks).max(1)
                 }
@@ -170,6 +170,13 @@ impl EngineConfig {
 
 pub fn clean_tsv(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
+}
+
+fn parse_non_neg(val: &str, default: f64) -> f64 {
+    match val.parse::<f64>() {
+        Ok(v) if v.is_finite() => v.max(0.0),
+        _ => default,
+    }
 }
 
 pub fn json_escape(s: &str) -> String {

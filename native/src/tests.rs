@@ -87,9 +87,24 @@ fn spawn_one_shot_http_server(
     status_line: &'static str,
 ) -> (u16, thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock webhook");
+    listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept mock webhook");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "mock webhook en 127.0.0.1:{port} nunca recibió conexión"
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("accept mock webhook falló: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -260,17 +275,29 @@ fn scanner_tile_batch_negative_coords_multi_world_and_errors() {
         TILE\t16\t70\t0\n";
     let res = scanner::parse_tile_batch(input).unwrap();
     assert_eq!(res.total, 4);
-    assert_eq!(res.chunks.len(), 3);
+    assert_eq!(
+        res.chunks,
+        vec![
+            ("world".to_string(), -2, -2, 1),
+            ("world".to_string(), -1, -1, 2),
+            ("world_nether".to_string(), 1, 0, 1),
+        ]
+    );
     // El tile (16,70,0) está a distancia 0.0 del origen de su chunk en world_nether
     let n = res.nearest.unwrap();
     assert_eq!(n.world, "world_nether");
     assert_eq!((n.x, n.y, n.z), (16, 70, 0));
     assert!((n.distance - 0.0).abs() < 1e-9);
 
-    // Tile fuera de chunk (coordenada positiva)
-    assert!(scanner::parse_tile_batch("CHUNK\tworld\t0\t0\t0.0\t0.0\t0.0\nTILE\t16\t64\t0\n").is_err());
-    // Tile fuera de chunk (coordenada negativa: -17 pertenece a chunk -2, no -1)
-    assert!(scanner::parse_tile_batch("CHUNK\tworld\t-1\t-1\t0.0\t0.0\t0.0\nTILE\t-17\t64\t-1\n").is_err());
+    // Tile fuera de chunk en X y en Z (positivo y negativo)
+    let err_x_pos = scanner::parse_tile_batch("CHUNK\tworld\t0\t0\t0.0\t0.0\t0.0\nTILE\t16\t64\t0\n").unwrap_err();
+    assert!(err_x_pos.contains("fuera del chunk"), "{err_x_pos}");
+    let err_x_neg = scanner::parse_tile_batch("CHUNK\tworld\t-1\t-1\t0.0\t0.0\t0.0\nTILE\t-17\t64\t-1\n").unwrap_err();
+    assert!(err_x_neg.contains("fuera del chunk"), "{err_x_neg}");
+    let err_z_pos = scanner::parse_tile_batch("CHUNK\tworld\t0\t0\t0.0\t0.0\t0.0\nTILE\t0\t64\t16\n").unwrap_err();
+    assert!(err_z_pos.contains("fuera del chunk"), "{err_z_pos}");
+    let err_z_neg = scanner::parse_tile_batch("CHUNK\tworld\t-1\t-1\t0.0\t0.0\t0.0\nTILE\t-1\t64\t-17\n").unwrap_err();
+    assert!(err_z_neg.contains("fuera del chunk"), "{err_z_neg}");
     // TILE sin CHUNK previo
     assert!(scanner::parse_tile_batch("TILE\t0\t64\t0\n").is_err());
     // CHUNK incompleto
@@ -495,6 +522,23 @@ fn analysis_clusters_world_isolation_4_connected_u_shape_blocks_and_min_value() 
     assert_eq!((bclusters[0].peak_x, bclusters[0].peak_z), (0, 2));
     let out = analysis::format_clusters_output(&blocks_scan, &bclusters, 10);
     assert!(out.contains("19 bloques"));
+
+    // Las 4 diagonales (+1,+1), (+1,-1), (-1,+1), (-1,-1) NO deben unirse con el centro (10,10)
+    let diag_scan = ScanRecord {
+        scan_id: "diag4".into(),
+        scan_type: "lag".into(),
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 10, z: 10, score: 15.0, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 11, z: 11, score: 6.0, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 11, z: 9, score: 5.0, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 9, z: 11, score: 4.0, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 9, z: 9, score: 3.0, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let dclusters = analysis::find_clusters(&diag_scan, 0.0001);
+    assert_eq!(dclusters.len(), 5, "las 4 diagonales deben ser clusters separados");
+    assert!(dclusters.iter().all(|c| c.chunk_count == 1));
 }
 
 #[test]
@@ -520,6 +564,31 @@ fn analysis_heatmap_crop_edges_all_zero_missing_world_and_auto_select() {
     };
     let hm_center = analysis::render_heatmap(&rec_center, Some("world"), 5).unwrap();
     assert!(hm_center.contains("HEADER\tworld\t8\t12\t8\t12\t50.00\t10\t10\thm001\tlag"));
+    // Verifica filas ASCII, niveles CSV y CELL del pico (50.0 -> nivel 4 '█', 1.0 -> nivel 1 '░')
+    assert!(hm_center.contains("ROW\t8\t░░░░░\t1,1,1,1,1\n"), "{hm_center}");
+    assert!(hm_center.contains("ROW\t10\t░░█░░\t1,1,4,1,1\n"), "{hm_center}");
+    assert!(hm_center.contains("CELL\t10\t10\t4\t50.00\t0\t0\n"), "{hm_center}");
+
+    // 1b. Grilla con los 5 niveles exactos: 0 (.), 1 (░ <0.25), 2 (▒ 0.25..0.5), 3 (▓ 0.5..0.8), 4 (█ >=0.8)
+    let levels_scan = ScanRecord {
+        scan_id: "hmlvl".into(),
+        scan_type: "lag".into(),
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 0, z: 0, score: 0.0, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 1, z: 0, score: 10.0, entities: 10, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 2, z: 0, score: 30.0, entities: 20, tiles: 5, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 3, z: 0, score: 60.0, entities: 40, tiles: 10, ..Default::default() },
+            ChunkRecord { world: "world".into(), x: 4, z: 0, score: 100.0, entities: 50, tiles: 25, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let hm_lvls = analysis::render_heatmap(&levels_scan, Some("world"), 15).unwrap();
+    assert!(hm_lvls.contains("ROW\t0\t.░▒▓█\t0,1,2,3,4\n"), "{hm_lvls}");
+    assert!(hm_lvls.contains("CELL\t1\t0\t1\t10.00\t10\t0\n"), "{hm_lvls}");
+    assert!(hm_lvls.contains("CELL\t2\t0\t2\t30.00\t20\t5\n"), "{hm_lvls}");
+    assert!(hm_lvls.contains("CELL\t3\t0\t3\t60.00\t40\t10\n"), "{hm_lvls}");
+    assert!(hm_lvls.contains("CELL\t4\t0\t4\t100.00\t50\t25\n"), "{hm_lvls}");
+    assert!(!hm_lvls.contains("CELL\t0\t0\t"));
 
     // 2. Pico en el borde máximo (20,20) con max_size=5 -> debe recortar ventana completa 16..=20 (ancho 5!)
     let mut edge_chunks = chunks;
@@ -809,11 +878,16 @@ fn exporter_json_and_csv_escaping_disk_write_and_invalid_format() {
     let json_path = exporter::export_record(&rec, "json", tmp.path()).unwrap();
     assert_eq!(json_path.file_name().unwrap(), "exp001-blocks.json");
     let json = fs::read_to_string(&json_path).unwrap();
+    assert!(json.starts_with('{') && json.ends_with('}'), "JSON no cerrado: {json}");
+    assert_valid_json_structure(&json);
     assert!(json.contains(r#""target":"mat\"quote\\slash\nline\ttab\u0007bell""#));
     assert!(json.contains(r#""worlds":["world,1","world\"2"]"#));
     assert!(json.contains(r#""entityTotals":{"MOB\"A":2}"#));
     assert!(json.contains(r#""tileTotals":{"TILE\\B":1}"#));
     assert!(json.contains(r#""nearest":{"world":"world,1","x":1,"y":64,"z":-2}"#));
+    assert!(json.contains(
+        r#""chunks":[{"world":"world,1","chunkX":0,"chunkZ":0,"count":2,"score":4.50,"entities":1,"tiles":2,"hoppers":1,"spawners":0},{"world":"world\"2","chunkX":-1,"chunkZ":3,"count":1,"score":0.00,"entities":0,"tiles":0,"hoppers":0,"spawners":0}]"#
+    ));
 
     let csv_path = exporter::export_record(&rec, "csv", tmp.path()).unwrap();
     assert_eq!(csv_path.file_name().unwrap(), "exp001-blocks.csv");
@@ -1077,16 +1151,22 @@ fn metrics_concurrent_scrapes_and_updates() {
     cfg.metrics_port = port;
 
     let mut runtime = MetricsRuntime::default();
-    runtime.configure(&cfg);
+    let msg = runtime.configure(&cfg).expect("debe reportar servidor activo");
+    assert!(msg.contains("Métricas Prometheus activas"), "{msg}");
     let data = Arc::clone(&runtime.data);
 
     let writer = thread::spawn(move || {
-        for i in 0..40 {
-            if let Ok(mut d) = data.lock() {
-                d.tps = 20.0 - (i as f64) * 0.05;
-                d.mspt = 5.0 + (i as f64) * 0.1;
-                d.watch_runs += 1;
-            }
+        let mut fake = MetricsRuntime::default();
+        fake.data = data;
+        for i in 0..30 {
+            fake.update_server(20.0 - (i as f64) * 0.05, 5.0 + (i as f64) * 0.1);
+            fake.record_scan(&ScanRecord {
+                scan_id: format!("conc{i}"),
+                scan_type: "lag".into(),
+                chunks_scanned: 5,
+                duration_ms: 10,
+                ..Default::default()
+            });
             thread::sleep(Duration::from_millis(2));
         }
     });
@@ -1101,6 +1181,14 @@ fn metrics_concurrent_scrapes_and_updates() {
                 );
                 let resp = send_raw_http(port, &req);
                 assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{resp}");
+                let (_, body) = resp.split_once("\r\n\r\n").expect("cuerpo HTTP");
+                if path == "/metrics" {
+                    assert!(body.contains("rustscan_server_tps "), "{body}");
+                    assert!(!body.contains("NaN"), "{body}");
+                } else {
+                    assert_valid_json_structure(body);
+                    assert!(body.contains("\"status\":\"ok\""), "{body}");
+                }
             }
         }));
     }
@@ -1287,9 +1375,12 @@ fn state_end_to_end_lifecycle_and_cancelled_scan_isolation() {
          CHUNK\tworld\t1\t0\t4\t0\nENTITY\tworld\t1\t0\tCOW\t4\n",
     )
     .unwrap();
-    let _ = eng
+    let lag1_out = eng
         .finish_scan(&id_lag1, 15, 0, 0, false, false, false, false)
         .unwrap();
+    assert!(lag1_out.contains("Top chunks por lag"), "{lag1_out}");
+    assert!(lag1_out.contains("CLICK_CHUNK\tworld\t0\t0\t"), "{lag1_out}");
+    assert!(lag1_out.contains("17.0"), "{lag1_out}");
 
     let id_lag2 = eng.begin_scan("lag".into(), "lag".into(), "world", 2, 2);
     eng.feed_stats(
@@ -1298,9 +1389,15 @@ fn state_end_to_end_lifecycle_and_cancelled_scan_isolation() {
          CHUNK\tworld\t1\t0\t4\t0\nENTITY\tworld\t1\t0\tCOW\t4\n",
     )
     .unwrap();
-    let _ = eng
+    let lag2_out = eng
         .finish_scan(&id_lag2, 18, 0, 0, false, false, false, false)
         .unwrap();
+    assert!(lag2_out.contains("Top chunks por lag"), "{lag2_out}");
+    assert!(lag2_out.contains("32.0"), "{lag2_out}");
+
+    let explicit_diff = eng.diff_scans(&id_lag1, &id_lag2).unwrap();
+    assert!(explicit_diff.contains("ZOMBIE +8"), "{explicit_diff}");
+    assert!(explicit_diff.contains("+15.0"), "{explicit_diff}");
 
     let clusters_out = eng.get_clusters("").unwrap();
     assert!(clusters_out.contains("Clusters detectados"));
@@ -1570,6 +1667,8 @@ fn analysis_heatmap_blocks_entities_and_min_edge_crop() {
     };
     let hm_blocks = analysis::render_heatmap(&blocks_rec, Some("world"), 5).unwrap();
     assert!(hm_blocks.contains("HEADER\tworld\t-7\t-3\t-7\t-3\t12.00\t-7\t-7\thmb1\tblocks"));
+    assert!(hm_blocks.contains("ROW\t-7\t█░░░░\t4,1,1,1,1\n"), "{hm_blocks}");
+    assert!(hm_blocks.contains("CELL\t-7\t-7\t4\t12.00\t20\t0\n"), "{hm_blocks}");
 
     let entities_rec = ScanRecord {
         scan_id: "hme1".into(),
@@ -1579,4 +1678,269 @@ fn analysis_heatmap_blocks_entities_and_min_edge_crop() {
     };
     let hm_entities = analysis::render_heatmap(&entities_rec, Some("world"), 5).unwrap();
     assert!(hm_entities.contains("HEADER\tworld\t-7\t-3\t-7\t-3\t20.00\t-7\t-7\thme1\tentities"));
+    assert!(hm_entities.contains("ROW\t-7\t█....\t4,0,0,0,0\n"), "{hm_entities}");
+    assert!(hm_entities.contains("CELL\t-7\t-7\t4\t20.00\t20\t0\n"), "{hm_entities}");
+}
+
+/// Validador sintáctico JSON (RFC 8259) sin dependencias externas para asegurar
+/// que el exportador y los webhooks emitan JSON estrictamente válido.
+fn assert_valid_json_structure(s: &str) {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len()
+                && matches!(self.bytes[self.pos], b' ' | b'\n' | b'\r' | b'\t')
+            {
+                self.pos += 1;
+            }
+        }
+        fn parse_value(&mut self) -> Result<(), String> {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                return Err("EOF inesperado".into());
+            }
+            match self.bytes[self.pos] {
+                b'{' => self.parse_object(),
+                b'[' => self.parse_array(),
+                b'"' => self.parse_string(),
+                b't' => self.expect_lit(b"true"),
+                b'f' => self.expect_lit(b"false"),
+                b'n' => self.expect_lit(b"null"),
+                b'-' | b'0'..=b'9' => self.parse_number(),
+                c => Err(format!("token inválido '{}' en pos {}", c as char, self.pos)),
+            }
+        }
+        fn expect_lit(&mut self, lit: &[u8]) -> Result<(), String> {
+            if self.bytes[self.pos..].starts_with(lit) {
+                self.pos += lit.len();
+                Ok(())
+            } else {
+                Err(format!("literal inválido en pos {}", self.pos))
+            }
+        }
+        fn parse_string(&mut self) -> Result<(), String> {
+            self.pos += 1; // '"'
+            while self.pos < self.bytes.len() {
+                match self.bytes[self.pos] {
+                    b'"' => {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    b'\\' => {
+                        self.pos += 1;
+                        if self.pos >= self.bytes.len() {
+                            return Err("escape truncado".into());
+                        }
+                        if self.bytes[self.pos] == b'u' {
+                            if self.pos + 4 >= self.bytes.len() {
+                                return Err("escape \\u truncado".into());
+                            }
+                            self.pos += 5;
+                        } else {
+                            self.pos += 1;
+                        }
+                    }
+                    0x00..=0x1F => return Err(format!("char de control sin escapar en pos {}", self.pos)),
+                    _ => self.pos += 1,
+                }
+            }
+            Err("string sin cerrar".into())
+        }
+        fn parse_number(&mut self) -> Result<(), String> {
+            if self.bytes[self.pos] == b'-' {
+                self.pos += 1;
+            }
+            let start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            if self.pos == start {
+                return Err(format!("número inválido en pos {}", self.pos));
+            }
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+                self.pos += 1;
+                let fstart = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == fstart {
+                    return Err(format!("fracción inválida en pos {}", self.pos));
+                }
+            }
+            Ok(())
+        }
+        fn parse_array(&mut self) -> Result<(), String> {
+            self.pos += 1; // '['
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b']' {
+                self.pos += 1;
+                return Ok(());
+            }
+            loop {
+                self.parse_value()?;
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    return Err("array sin cerrar".into());
+                }
+                match self.bytes[self.pos] {
+                    b',' => self.pos += 1,
+                    b']' => {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    c => return Err(format!("esperaba ',' o ']', encontré '{}' en pos {}", c as char, self.pos)),
+                }
+            }
+        }
+        fn parse_object(&mut self) -> Result<(), String> {
+            self.pos += 1; // '{'
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'}' {
+                self.pos += 1;
+                return Ok(());
+            }
+            loop {
+                self.skip_ws();
+                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b'"' {
+                    return Err(format!("esperaba clave string en pos {}", self.pos));
+                }
+                self.parse_string()?;
+                self.skip_ws();
+                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b':' {
+                    return Err(format!("esperaba ':' en pos {}", self.pos));
+                }
+                self.pos += 1;
+                self.parse_value()?;
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    return Err("objeto sin cerrar".into());
+                }
+                match self.bytes[self.pos] {
+                    b',' => self.pos += 1,
+                    b'}' => {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    c => return Err(format!("esperaba ',' o '}}', encontré '{}' en pos {}", c as char, self.pos)),
+                }
+            }
+        }
+    }
+
+    let mut p = Parser {
+        bytes: s.as_bytes(),
+        pos: 0,
+    };
+    p.parse_value()
+        .unwrap_or_else(|e| panic!("JSON inválido ({e}): {s}"));
+    p.skip_ws();
+    assert_eq!(p.pos, p.bytes.len(), "bytes sobrantes tras JSON: {s}");
+}
+
+#[test]
+fn model_config_rejects_negative_nan_and_non_numeric_weights() {
+    let tsv = "\
+        entity_weight\t-5.0\n\
+        tile_weight\tNaN\n\
+        hopper_weight\tinf\n\
+        spawner_weight\tno_es_numero\n";
+    let cfg = EngineConfig::parse_tsv(tsv);
+    assert!((cfg.entity_weight - 0.0).abs() < 1e-9);
+    assert!((cfg.tile_weight - 2.0).abs() < 1e-9);
+    assert!((cfg.hopper_weight - 5.0).abs() < 1e-9);
+    assert!((cfg.spawner_weight - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn history_skips_corrupt_tsv_files_gracefully() {
+    let tmp = TempDir::new("hist-corrupt");
+    fs::write(tmp.path().join("index.tsv"), "bad001\ngood001\nmissing001\n").unwrap();
+    fs::write(tmp.path().join("bad001.tsv"), "META\tbad001\tlag\tCORRUPTO\n").unwrap();
+    fs::write(
+        tmp.path().join("good001.tsv"),
+        "META\tgood001\tlag\tlag\t1000\tworld\t2\t5\t0\t12\t9\n",
+    )
+    .unwrap();
+
+    let mut store = HistoryStore::default();
+    store.load(tmp.path(), 10);
+    assert_eq!(store.ids(), vec!["good001"]);
+    assert_eq!(store.latest().unwrap().total, 9);
+}
+
+#[test]
+fn metrics_port_conflict_returns_warn_and_rebinds_cleanly() {
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy_port = busy.local_addr().unwrap().port();
+    let free_port = pick_free_port();
+
+    let mut cfg = EngineConfig::default();
+    cfg.metrics_enabled = true;
+    cfg.metrics_bind = "127.0.0.1".into();
+    cfg.metrics_port = busy_port;
+
+    let mut rt = MetricsRuntime::default();
+    let warn = rt.configure(&cfg).expect("debe avisar conflicto de puerto");
+    assert!(warn.starts_with("WARN\t"), "{warn}");
+
+    cfg.metrics_port = free_port;
+    let ok = rt.configure(&cfg).expect("debe enlazar en puerto libre");
+    assert!(ok.contains("Métricas Prometheus activas"), "{ok}");
+    let resp = send_raw_http(
+        free_port,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{resp}");
+    rt.stop();
+    drop(busy);
+}
+
+#[test]
+fn state_entities_summary_clusters_and_blocks_diff_format() {
+    let tmp = TempDir::new("ent-blk-diff");
+    let mut eng = EngineState::default();
+    eng.init(tmp.path().to_str().unwrap(), "metrics_enabled\tfalse\n");
+
+    let ent_id = eng.begin_scan("entities".into(), "all".into(), "world", 1, 2);
+    eng.feed_stats(
+        &ent_id,
+        "CHUNK\tworld\t0\t0\t6\t1\nENTITY\tworld\t0\t0\tZOMBIE\t4\nENTITY\tworld\t0\t0\tCOW\t2\n\
+         CHUNK\tworld\t1\t0\t3\t0\nENTITY\tworld\t1\t0\tSHEEP\t3\n",
+    )
+    .unwrap();
+    let ent_out = eng
+        .finish_scan(&ent_id, 10, 0, 0, false, false, false, false)
+        .unwrap();
+    assert!(ent_out.contains("9 entidades"), "{ent_out}");
+    assert!(ent_out.contains("ZOMBIE 4"), "{ent_out}");
+    assert!(ent_out.contains("SHEEP 3"), "{ent_out}");
+
+    let ent_clusters = eng.get_clusters(&ent_id).unwrap();
+    assert!(ent_clusters.contains("1 cluster(s)"), "{ent_clusters}");
+    assert!(ent_clusters.contains("2 chunks"), "{ent_clusters}");
+
+    // Dos escaneos blocks para verificar format_diff_output en modo blocks
+    let b1 = eng.begin_scan("blocks".into(), "minecraft:diamond_block".into(), "world", 1, 1);
+    let mut ids1 = vec![0i32; 256];
+    ids1[0] = 7;
+    eng.feed_block_section(&b1, "world", 0, 0, &ids1, &[7], 0, 1, 0.0, 0.0, 0.0, true, 0)
+        .unwrap();
+    let _ = eng.finish_scan(&b1, 5, 0, 0, false, false, false, false).unwrap();
+
+    let b2 = eng.begin_scan("blocks".into(), "minecraft:diamond_block".into(), "world", 1, 1);
+    let mut ids2 = vec![0i32; 256];
+    ids2[0] = 7;
+    ids2[1] = 7;
+    ids2[2] = 7;
+    eng.feed_block_section(&b2, "world", 0, 0, &ids2, &[7], 0, 1, 0.0, 0.0, 0.0, true, 0)
+        .unwrap();
+    let _ = eng.finish_scan(&b2, 5, 0, 0, false, false, false, false).unwrap();
+
+    let bdiff = eng.diff_scans(&b1, &b2).unwrap();
+    assert!(bdiff.contains("total: §f1 -> 3 (+2)"), "{bdiff}");
+    assert!(bdiff.contains("CLICK_CHUNK\tworld\t0\t0\t"), "{bdiff}");
+    assert!(bdiff.contains("(1 -> 3)"), "{bdiff}");
 }

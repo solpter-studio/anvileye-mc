@@ -27,7 +27,7 @@ mkdir -p "$ROOT/plugin/src/main/resources/native/$NATIVE_DIR"
 cp "$ROOT/native/target/release/libscancore.so" \
    "$ROOT/plugin/src/main/resources/native/$NATIVE_DIR/libscancore.so"
 
-echo "[3/3] Empaquetando el plugin..."
+echo "[3/3] Tests Java (JUnit) y empaquetado del plugin..."
 cd "$ROOT/plugin"
 mvn -q clean package
 
