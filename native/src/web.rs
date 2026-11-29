@@ -263,7 +263,7 @@ tr:hover td{background:#182234}
 </head>
 <body>
 <header>
-  <div class="brand">RustScan <span class="badge" id="ver">v0.9.0</span><span class="badge">Rust Engine</span></div>
+  <div class="brand">RustScan <span class="badge" id="ver">v1.0.0</span><span class="badge">Rust Engine</span></div>
   <div class="pills">
     <div class="pill">TPS: <b id="tps">--</b></div>
     <div class="pill">MSPT: <b id="mspt">--</b> ms</div>

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.9.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-1.0.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -21,7 +21,7 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.9.0.jar"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-1.0.0.jar"
 rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
@@ -420,7 +420,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.9.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.9.0"
+grep -q "Núcleo RustScan versión 1.0.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 1.0.0"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
@@ -466,7 +466,7 @@ grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no regi
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
-grep -q '"version":"0.9.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.9.0"
+grep -q '"version":"1.0.0"' "$HEALTH_OUT" || fail "/health no reportó versión 1.0.0"
 grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 
@@ -521,7 +521,7 @@ ov = json.load(open(sys.argv[1]))
 hist = json.load(open(sys.argv[2]))
 scan = json.load(open(sys.argv[3]))
 clust = json.load(open(sys.argv[4]))
-assert ov["version"] == "0.9.0" and ov["engine"] == "rust" and ov["totalScans"] >= 10, ov
+assert ov["version"] == "1.0.0" and ov["engine"] == "rust" and ov["totalScans"] >= 10, ov
 assert len(hist) >= 10, len(hist)
 assert scan["type"] == "audit" and len(scan.get("findings", [])) == 3, scan
 assert clust["scanId"] == scan["scanId"] and "clusters" in clust, clust
