@@ -84,15 +84,14 @@ libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + f
   native/src/exporter.rs  -> exportación directa a JSON (incl. containers y findings) y CSV
   native/src/watch.rs     -> evaluación de umbrales, picos por diff y cooldown
   native/src/webhook.rs   -> payload JSON y cliente HTTP/1.1 POST en Rust (std::net)
-  native/src/lib.rs       -> fachada JNI y suite de 85 tests unitarios
+  native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 85 tests unitarios)
 ```
 
 ## Compilar y probar
 
-Requisitos: Rust, JDK 21 y Maven.
+Requisitos: Rust, JDK 21+ y Maven.
 
 ```bash
-export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
 ./scripts/build.sh
 ./scripts/test-server.sh
 ```
@@ -149,9 +148,17 @@ audit:
   banned-items: [minecraft:bedrock, minecraft:command_block, minecraft:barrier, ...]
 ```
 
-## CI multiplataforma
+## CI multiplataforma y requisitos de sistema
 
 `.github/workflows/ci.yml` compila `libscancore` en matriz para
-`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64` y
-`macos-x86_64` (100 % pure Rust, sin dependencias C/OpenSSL externas), y
-ensambla un JAR universal.
+`linux-x86_64` (Ubuntu 22.04 / glibc), `linux-aarch64`, `windows-x86_64`,
+`macos-aarch64` y `macos-x86_64` (100 % pure Rust, sin dependencias C/OpenSSL
+externas), verifica que los 5 binarios estén embebidos y ensambla el JAR
+universal con su archivo `.sha256`.
+
+- **Linux:** requiere glibc 2.34+ (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl no está soportado).
+- **Licencia:** MIT (`LICENSE`). Ver `THIRD_PARTY_LICENSES.md` para las licencias permisivas de los crates Rust enlazados estáticamente.
+
+---
+
+> *NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.*

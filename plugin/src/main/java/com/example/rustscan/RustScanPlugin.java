@@ -12,7 +12,7 @@ public final class RustScanPlugin extends JavaPlugin {
         saveDefaultConfig();
 
         try {
-            NativeBridge.load();
+            NativeBridge.load(getDataFolder().toPath().resolve("native"));
         } catch (Throwable t) {
             getLogger().severe("No se pudo cargar el núcleo Rust: " + t);
             getServer().getPluginManager().disablePlugin(this);

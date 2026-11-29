@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   native:
@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - platform: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             lib: libscancore.so
           - platform: linux-aarch64
@@ -60,11 +60,12 @@ jobs:
         with:
           name: native-${{ matrix.platform }}
           path: native/target/${{ matrix.target }}/release/${{ matrix.lib }}
+          if-no-files-found: error
 
   package:
     name: Package multi-platform JAR
     needs: native
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -94,11 +95,14 @@ jobs:
         working-directory: plugin
         run: mvn -B clean package
 
-      - name: Verify JAR contents and generate SHA-256
+      - name: Verify all 5 native binaries and generate SHA-256
         run: |
           JAR=$(ls plugin/target/RustScan-*.jar | head -1)
+          JAR_NAME=$(basename "$JAR")
           unzip -l "$JAR" | grep -E "native/|plugin.yml|config.yml"
-          sha256sum "$JAR" | tee "${JAR}.sha256"
+          NATIVE_COUNT=$(unzip -l "$JAR" | grep -cE 'native/.+\.(so|dll|dylib)$')
+          test "$NATIVE_COUNT" -eq 5 || { echo "Esperados 5 binarios nativos, encontrados $NATIVE_COUNT"; exit 1; }
+          (cd plugin/target && sha256sum "$JAR_NAME" | tee "${JAR_NAME}.sha256")
 
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
@@ -107,12 +111,26 @@ jobs:
           path: |
             plugin/target/RustScan-*.jar
             plugin/target/RustScan-*.jar.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download universal JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: RustScan-universal-jar
+          path: release-files
 
       - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            plugin/target/RustScan-*.jar
-            plugin/target/RustScan-*.jar.sha256
+            release-files/RustScan-*.jar
+            release-files/RustScan-*.jar.sha256

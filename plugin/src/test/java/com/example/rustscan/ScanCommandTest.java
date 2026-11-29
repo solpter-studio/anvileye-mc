@@ -370,6 +370,8 @@ class ScanCommandTest {
 
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
         when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
 
@@ -440,6 +442,8 @@ class ScanCommandTest {
 
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
         when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
 
@@ -484,6 +488,8 @@ class ScanCommandTest {
 
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
         when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
 
@@ -504,7 +510,18 @@ class ScanCommandTest {
 
             // Sin argumento muestra uso
             cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items"});
-            verify(op).sendMessage(contains("Uso: /rscan offline items"));
+            verify(op).sendMessage(contains("Uso: /rscan items"));
+
+            // EntityType.UNKNOWN es rechazado como entidad inválida
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"entities", "1", "--type", "unknown"});
+            verify(op).sendMessage("§cEntidad inválida: unknown");
+
+            // Offline blocks con --y completamente fuera de rango del mundo es rechazado
+            when(world.getMinHeight()).thenReturn(-64);
+            when(world.getMaxHeight()).thenReturn(320);
+            cmd.onCommand(op, bukkitCmd, "rscan",
+                    new String[]{"blocks", "stone", "1", "--offline", "--y", "400:500"});
+            verify(op).sendMessage("§c[RustScan] No hay mundos con un rango Y válido.");
 
             // Flags sin valor devuelven error claro
             cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items", "diamond", "--min"});

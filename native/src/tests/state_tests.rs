@@ -419,7 +419,9 @@ fn state_finish_blocks_zero_matches_opt_note_and_skipped_chunks() {
         .finish_scan(&id, 21, 4, 2, false, false, false, false)
         .unwrap();
     assert!(
-        out.contains("No se encontraron §fminecraft:emerald_block§7 en 3 chunks (21 ms)."),
+        out.contains(&format!(
+            "No se encontraron §fminecraft:emerald_block§7 en 3 chunks (21 ms, id {id})."
+        )),
         "{out}"
     );
     assert!(
@@ -427,6 +429,10 @@ fn state_finish_blocks_zero_matches_opt_note_and_skipped_chunks() {
         "{out}"
     );
     assert!(out.contains("Omitidos 4 chunks no cargados."), "{out}");
+    assert_eq!(
+        eng.export_scan("noexiste", "json").unwrap_err(),
+        "Escaneo no encontrado: noexiste"
+    );
 }
 
 #[test]

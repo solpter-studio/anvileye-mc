@@ -740,8 +740,8 @@ impl EngineState {
     fn format_blocks_summary(&self, r: &ScanRecord, out: &mut String) {
         if r.total == 0 {
             out.push_str(&format!(
-                "LINE\t§b[RustScan] §7No se encontraron §f{}§7 en {} chunks ({} ms).\n",
-                r.target_label, r.chunks_scanned, r.duration_ms
+                "LINE\t§b[RustScan] §7No se encontraron §f{}§7 en {} chunks ({} ms, id {}).\n",
+                r.target_label, r.chunks_scanned, r.duration_ms, r.scan_id
             ));
             append_opt_note(r, out);
             return;
@@ -850,9 +850,13 @@ impl EngineState {
     }
 
     pub fn export_scan(&self, id: &str, format: &str) -> Result<String, String> {
-        let rec = self
-            .resolve_scan(id)
-            .ok_or_else(|| "Todavía no hay resultados para exportar.".to_string())?;
+        let rec = self.resolve_scan(id).ok_or_else(|| {
+            if id.trim().is_empty() {
+                "Todavía no hay resultados para exportar.".to_string()
+            } else {
+                format!("Escaneo no encontrado: {}", id.trim())
+            }
+        })?;
         let dir = self.export_dir();
         let path = exporter::export_record(rec, format, &dir)?;
         let rel = self.relative_display(&path);

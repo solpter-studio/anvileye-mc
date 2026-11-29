@@ -80,6 +80,7 @@ public final class ScanSession {
     private volatile boolean cancelled = false;
     private boolean done = false;
     private String error = null;
+    private boolean errorReported = false;
     private CompletableFuture<String> pending = null;
     private int pendingCount = 0;
 
@@ -223,7 +224,10 @@ public final class ScanSession {
 
     public void start() {
         if (error != null) {
-            if (!isWatch) sender.sendMessage("§c[RustScan] " + error);
+            if (!isWatch) {
+                sender.sendMessage("§c[RustScan] " + error);
+                errorReported = true;
+            }
             return;
         }
 
@@ -547,7 +551,9 @@ public final class ScanSession {
 
     public void finish() {
         if (error != null) {
-            sender.sendMessage("§c[RustScan] Error: §f" + error);
+            if (!errorReported && !isWatch) {
+                sender.sendMessage("§c[RustScan] Error: §f" + error);
+            }
             return;
         }
         long durationMs = (System.nanoTime() - startNanos) / 1_000_000L;

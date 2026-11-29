@@ -129,7 +129,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         Parsed p = parse(args, parseStart);
         if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
         if (p.pos.isEmpty()) {
-            sender.sendMessage("§cUso: /rscan offline items <item[,item]> [all|radio] [--players] [--min N] [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+            sender.sendMessage("§cUso: /rscan items <item[,item]> [all|radio] [--players] [--min N] [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
             return;
         }
         List<Material> mats = parseItemMaterials(sender, p.pos.get(0));
@@ -291,6 +291,26 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
         int yMin = p.yMin != null ? p.yMin : cfg.blockYMin;
         int yMax = p.yMax != null ? p.yMax : cfg.blockYMax;
+        if (yMin > yMax) {
+            int tmp = yMin;
+            yMin = yMax;
+            yMax = tmp;
+        }
+        if (mode.equals("blocks") && p.yMin != null && p.yMax != null) {
+            boolean anyOverlap = false;
+            for (World w : worlds) {
+                int wMin = w.getMinHeight();
+                int wMax = w.getMaxHeight() - 1;
+                if (wMax >= wMin && yMax >= wMin && yMin <= wMax) {
+                    anyOverlap = true;
+                    break;
+                }
+            }
+            if (!anyOverlap) {
+                sender.sendMessage("§c[RustScan] No hay mundos con un rango Y válido.");
+                return;
+            }
+        }
         String targets = mats.stream().map(m -> m.getKey().toString()).reduce((a, b) -> a + "," + b).orElse("");
         String label = switch (mode) {
             case "blocks", "items", "players" -> targets;
@@ -527,8 +547,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     private static EntityType parseEntityType(String name) {
         String n = name.toLowerCase(Locale.ROOT);
         if (n.startsWith("minecraft:")) n = n.substring("minecraft:".length());
-        try { return EntityType.valueOf(n.toUpperCase(Locale.ROOT)); }
-        catch (IllegalArgumentException e) { return null; }
+        try {
+            EntityType t = EntityType.valueOf(n.toUpperCase(Locale.ROOT));
+            return t == EntityType.UNKNOWN ? null : t;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static boolean require(CommandSender sender, String perm) {
@@ -566,7 +590,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 case "blocks" -> commaSuggestions(materialSupplier.get(), last);
                 case "items", "players" -> commaSuggestions(itemSupplier.get(), last);
                 case "health", "audit" -> filter(List.of("all"), last);
-                case "entities" -> filter(entityNames(), last);
+                case "entities" -> List.of();
                 case "offline" -> filter(List.of("audit", "blocks", "entities", "health", "items", "lag", "players"), last);
                 case "export" -> filter(List.of("json", "csv"), last);
                 case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
@@ -633,7 +657,9 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private static List<String> entityNames() {
         List<String> out = new ArrayList<>();
-        for (EntityType t : EntityType.values()) out.add(t.name().toLowerCase(Locale.ROOT));
+        for (EntityType t : EntityType.values()) {
+            if (t != EntityType.UNKNOWN) out.add(t.name().toLowerCase(Locale.ROOT));
+        }
         return out;
     }
 

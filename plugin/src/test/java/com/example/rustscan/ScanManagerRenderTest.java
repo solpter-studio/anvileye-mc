@@ -158,7 +158,8 @@ class ScanManagerRenderTest {
         ScanManager.renderHeatmap(sender, null);
         ScanManager.renderHeatmap(sender, "");
         ScanManager.renderHeatmap(sender, "ERR\t1\tsin chunks");
-        verify(sender, times(3)).sendMessage(argThat((String s) -> s.startsWith("§c[RustScan] Error en heatmap:")));
+        verify(sender, times(2)).sendMessage("§c[RustScan] Error en heatmap: §fsin respuesta");
+        verify(sender).sendMessage("§c[RustScan] Error en heatmap: §fsin chunks");
 
         CommandSender silent = mock(CommandSender.class);
         ScanManager.renderHeatmap(silent, "OK\nROW\t0\t.\t0\n");

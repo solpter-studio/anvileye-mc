@@ -16,6 +16,10 @@ public final class NativeBridge {
     }
 
     public static synchronized void load() {
+        load(Path.of("plugins", "RustScan", "native"));
+    }
+
+    public static synchronized void load(Path nativeDir) {
         if (loaded) {
             return;
         }
@@ -47,7 +51,7 @@ public final class NativeBridge {
             if (in == null) {
                 throw new IllegalStateException("Librería nativa no empaquetada: " + resource);
             }
-            Path dir = Path.of("plugins", "RustScan", "native");
+            Path dir = nativeDir != null ? nativeDir : Path.of("plugins", "RustScan", "native");
             Files.createDirectories(dir);
             Path target = dir.resolve(libName);
             Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);

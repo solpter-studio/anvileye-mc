@@ -407,7 +407,12 @@ public final class ScanManager {
 
     static void renderHeatmap(CommandSender sender, String output) {
         if (output == null || output.isEmpty() || output.startsWith("ERR")) {
-            sender.sendMessage("§c[RustScan] Error en heatmap: §f" + output);
+            String msg = output == null || output.isEmpty() ? "sin respuesta" : output;
+            if (msg.startsWith("ERR\t")) {
+                String[] parts = msg.split("\t", 3);
+                if (parts.length >= 3) msg = parts[2].trim();
+            }
+            sender.sendMessage("§c[RustScan] Error en heatmap: §f" + msg);
             return;
         }
         String[] header = null;
