@@ -13,14 +13,21 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 /** Comando /rscan y autocompletado; delega toda la lógica al motor Rust. */
 public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private final RustScanPlugin plugin;
+    private final Supplier<List<String>> materialSupplier;
 
     public ScanCommand(RustScanPlugin plugin) {
+        this(plugin, ScanCommand::materialNames);
+    }
+
+    ScanCommand(RustScanPlugin plugin, Supplier<List<String>> materialSupplier) {
         this.plugin = plugin;
+        this.materialSupplier = materialSupplier;
     }
 
     @Override
@@ -45,17 +52,17 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             case "diff" -> {
                 String a = args.length > 1 ? args[1] : "";
                 String b = args.length > 2 ? args[2] : "";
-                plugin.scans().runNative(sender, () -> NativeBridge.diffScans(a, b));
+                plugin.scans().diff(sender, a, b);
             }
             case "clusters" -> {
                 String id = args.length > 1 ? args[1] : "";
-                plugin.scans().runNative(sender, () -> NativeBridge.getClusters(id));
+                plugin.scans().clusters(sender, id);
             }
             case "heatmap" -> heatmap(sender, args);
             case "watch" -> { if (require(sender, "rustscan.admin")) watch(sender, args); }
             case "metrics" -> {
                 if (require(sender, "rustscan.admin")) {
-                    plugin.scans().runNative(sender, NativeBridge::metricsStatus);
+                    plugin.scans().metrics(sender);
                 }
             }
             case "reload" -> { if (require(sender, "rustscan.admin")) plugin.scans().reload(sender); }
@@ -127,7 +134,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String id = args.length > 2 ? args[2] : "";
-        plugin.scans().runNative(sender, () -> NativeBridge.exportScan(id, fmt));
+        plugin.scans().export(sender, id, fmt);
     }
 
     private void history(CommandSender sender, String[] args) {
@@ -136,8 +143,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             try { limit = Integer.parseInt(args[1]); }
             catch (NumberFormatException e) { sender.sendMessage("§cLímite inválido: " + args[1]); return; }
         }
-        int finalLimit = limit;
-        plugin.scans().runNative(sender, () -> NativeBridge.getHistory(finalLimit));
+        plugin.scans().history(sender, limit);
     }
 
     private void heatmap(CommandSender sender, String[] args) {
@@ -151,7 +157,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     private void watch(CommandSender sender, String[] args) {
         String action = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "status";
         switch (action) {
-            case "status" -> plugin.scans().runNative(sender, NativeBridge::watchStatus);
+            case "status" -> plugin.scans().watchStatus(sender);
             case "on", "enable" -> plugin.scans().setWatchEnabled(true, sender);
             case "off", "disable" -> plugin.scans().setWatchEnabled(false, sender);
             case "now", "run" -> plugin.scans().triggerWatch(sender, true);
@@ -292,7 +298,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
         if (args.length == 2) {
             return switch (sub) {
-                case "blocks" -> commaSuggestions(materialNames(), last);
+                case "blocks" -> commaSuggestions(materialSupplier.get(), last);
                 case "entities" -> filter(entityNames(), last);
                 case "export" -> filter(List.of("json", "csv"), last);
                 case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);

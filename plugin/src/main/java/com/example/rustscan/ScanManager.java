@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 /** Coordinador fino de Bukkit: delega estado, análisis, métricas y alertas a Rust. */
@@ -121,6 +122,34 @@ public final class ScanManager {
         });
     }
 
+    public void export(CommandSender sender, String scanId, String format) {
+        String id = scanId == null ? "" : scanId;
+        runNative(sender, () -> NativeBridge.exportScan(id, format));
+    }
+
+    public void history(CommandSender sender, int limit) {
+        runNative(sender, () -> NativeBridge.getHistory(limit));
+    }
+
+    public void diff(CommandSender sender, String idA, String idB) {
+        String a = idA == null ? "" : idA;
+        String b = idB == null ? "" : idB;
+        runNative(sender, () -> NativeBridge.diffScans(a, b));
+    }
+
+    public void clusters(CommandSender sender, String scanId) {
+        String id = scanId == null ? "" : scanId;
+        runNative(sender, () -> NativeBridge.getClusters(id));
+    }
+
+    public void watchStatus(CommandSender sender) {
+        runNative(sender, NativeBridge::watchStatus);
+    }
+
+    public void metrics(CommandSender sender) {
+        runNative(sender, NativeBridge::metricsStatus);
+    }
+
     public void heatmap(CommandSender sender, String scanId, String worldFilter) {
         String id = scanId == null ? "" : scanId;
         String w = worldFilter == null ? "" : worldFilter;
@@ -207,6 +236,14 @@ public final class ScanManager {
     }
 
     public void renderNativeOutput(CommandSender sender, String output) {
+        renderNativeOutput(this.plugin, sender, output, this::sendHttpsWebhook);
+    }
+
+    static void renderNativeOutput(
+            RustScanPlugin plugin,
+            CommandSender sender,
+            String output,
+            BiConsumer<String, String> httpsWebhookHandler) {
         if (output == null || output.isEmpty()) return;
         for (String line : output.split("\n")) {
             if (line.isEmpty() || line.equals("OK")) continue;
@@ -244,7 +281,7 @@ public final class ScanManager {
                     }
                 }
                 case "HTTPS_WEBHOOK" -> {
-                    if (p.length >= 3) sendHttpsWebhook(p[1], p[2]);
+                    if (p.length >= 3 && httpsWebhookHandler != null) httpsWebhookHandler.accept(p[1], p[2]);
                 }
                 default -> {}
             }

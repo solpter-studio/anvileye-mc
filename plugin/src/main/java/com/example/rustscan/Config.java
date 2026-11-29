@@ -53,16 +53,27 @@ public final class Config {
         append(sb, "watch_lag_threshold", Math.max(0.1, c.getDouble("watch.lag-threshold", 50.0)));
         append(sb, "watch_delta_threshold", Math.max(0.1, c.getDouble("watch.delta-threshold", 15.0)));
         append(sb, "watch_cooldown_seconds", Math.max(0, c.getInt("watch.cooldown-seconds", 60)));
-        append(sb, "watch_webhook_url", c.getString("watch.webhook-url", ""));
+        append(sb, "watch_webhook_url", sanitizeString(c.getString("watch.webhook-url", ""), ""));
         append(sb, "metrics_enabled", c.getBoolean("metrics.enabled", false));
-        append(sb, "metrics_bind", c.getString("metrics.bind", "127.0.0.1"));
+        append(sb, "metrics_bind", sanitizeString(c.getString("metrics.bind", "127.0.0.1"), "127.0.0.1"));
         append(sb, "metrics_port", clamp(c.getInt("metrics.port", 9125), 1024, 65535));
-        append(sb, "metrics_path", c.getString("metrics.path", "/metrics"));
+        append(sb, "metrics_path", normalizeMetricsPath(c.getString("metrics.path", "/metrics")));
         this.nativeTsv = sb.toString();
     }
 
     public String toNativeTsv() {
         return nativeTsv;
+    }
+
+    private static String sanitizeString(String raw, String fallback) {
+        if (raw == null) return fallback;
+        String cleaned = raw.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim();
+        return cleaned.isEmpty() ? fallback : cleaned;
+    }
+
+    private static String normalizeMetricsPath(String raw) {
+        String path = sanitizeString(raw, "/metrics");
+        return path.startsWith("/") ? path : "/" + path;
     }
 
     private static void append(StringBuilder sb, String key, Object val) {

@@ -170,7 +170,7 @@ public final class ScanSession {
         }
     }
 
-    private static Location originFor(CommandSender sender, World world, Integer atX, Integer atZ) {
+    static Location originFor(CommandSender sender, World world, Integer atX, Integer atZ) {
         if (atX != null && atZ != null) {
             double y = sender instanceof Player p && p.getWorld().equals(world)
                     ? p.getLocation().getY() : world.getSpawnLocation().getY();
@@ -540,6 +540,18 @@ public final class ScanSession {
 
     public boolean isDone() {
         return done;
+    }
+
+    int targetCount() {
+        return targets.size();
+    }
+
+    int targetCenterX(int index) {
+        return targets.get(index).centerX;
+    }
+
+    int targetCenterZ(int index) {
+        return targets.get(index).centerZ;
     }
 
     public String progressText() {

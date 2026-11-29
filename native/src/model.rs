@@ -132,14 +132,11 @@ impl EngineConfig {
                     cfg.watch_radius = val.parse::<i32>().unwrap_or(cfg.watch_radius).max(0)
                 }
                 "watch_lag_threshold" => {
-                    cfg.watch_lag_threshold =
-                        val.parse::<f64>().unwrap_or(cfg.watch_lag_threshold).max(0.1)
+                    cfg.watch_lag_threshold = parse_min_finite(val, cfg.watch_lag_threshold, 0.1)
                 }
                 "watch_delta_threshold" => {
-                    cfg.watch_delta_threshold = val
-                        .parse::<f64>()
-                        .unwrap_or(cfg.watch_delta_threshold)
-                        .max(0.1)
+                    cfg.watch_delta_threshold =
+                        parse_min_finite(val, cfg.watch_delta_threshold, 0.1)
                 }
                 "watch_cooldown_seconds" => {
                     cfg.watch_cooldown_seconds =
@@ -173,8 +170,12 @@ pub fn clean_tsv(s: &str) -> String {
 }
 
 fn parse_non_neg(val: &str, default: f64) -> f64 {
+    parse_min_finite(val, default, 0.0)
+}
+
+fn parse_min_finite(val: &str, default: f64, min: f64) -> f64 {
     match val.parse::<f64>() {
-        Ok(v) if v.is_finite() => v.max(0.0),
+        Ok(v) if v.is_finite() => v.max(min),
         _ => default,
     }
 }

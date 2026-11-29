@@ -61,4 +61,86 @@ class ConfigTest {
         assertTrue(tsv.contains("metrics_port\t1024\n"), tsv);
         assertTrue(tsv.contains("metrics_path\t/prom\n"), tsv);
     }
+
+    @Test
+    void usesDefaultValuesWhenConfigIsEmpty() {
+        YamlConfiguration empty = new YamlConfiguration();
+        JavaPlugin plugin = mock(JavaPlugin.class);
+        when(plugin.getConfig()).thenReturn(empty);
+
+        Config cfg = new Config(plugin);
+        assertEquals(16, cfg.maxRadius);
+        assertEquals(4, cfg.defaultRadius);
+        assertEquals(8, cfg.blockMaxRadius);
+        assertEquals(4, cfg.maxWorlds);
+        assertEquals(8, cfg.chunkBatch);
+        assertEquals(-64, cfg.blockYMin);
+        assertEquals(128, cfg.blockYMax);
+        assertTrue(cfg.tileFastPath);
+        assertTrue(cfg.palettePrefilter);
+        assertFalse(cfg.watchEnabled);
+        assertEquals(300, cfg.watchIntervalSeconds);
+        assertEquals(6, cfg.watchRadius);
+        assertTrue(cfg.watchWorlds.isEmpty());
+
+        String tsv = cfg.toNativeTsv();
+        assertTrue(tsv.contains("entity_weight\t1.0\n"), tsv);
+        assertTrue(tsv.contains("tile_weight\t2.0\n"), tsv);
+        assertTrue(tsv.contains("hopper_weight\t5.0\n"), tsv);
+        assertTrue(tsv.contains("spawner_weight\t3.0\n"), tsv);
+        assertTrue(tsv.contains("top_chunks\t10\n"), tsv);
+        assertTrue(tsv.contains("history_max_entries\t20\n"), tsv);
+        assertTrue(tsv.contains("history_dir\thistory\n"), tsv);
+        assertTrue(tsv.contains("export_dir\texports\n"), tsv);
+        assertTrue(tsv.contains("watch_enabled\tfalse\n"), tsv);
+        assertTrue(tsv.contains("watch_lag_threshold\t50.0\n"), tsv);
+        assertTrue(tsv.contains("watch_delta_threshold\t15.0\n"), tsv);
+        assertTrue(tsv.contains("watch_cooldown_seconds\t60\n"), tsv);
+        assertTrue(tsv.contains("watch_webhook_url\t\n"), tsv);
+        assertTrue(tsv.contains("metrics_enabled\tfalse\n"), tsv);
+        assertTrue(tsv.contains("metrics_bind\t127.0.0.1\n"), tsv);
+        assertTrue(tsv.contains("metrics_port\t9125\n"), tsv);
+        assertTrue(tsv.contains("metrics_path\t/metrics\n"), tsv);
+    }
+
+    @Test
+    void normalizesMetricsPathWithoutLeadingSlash() {
+        JavaPlugin plugin = mock(JavaPlugin.class);
+
+        YamlConfiguration noSlash = new YamlConfiguration();
+        noSlash.set("metrics.path", "custom/prom");
+        when(plugin.getConfig()).thenReturn(noSlash);
+        assertTrue(new Config(plugin).toNativeTsv().contains("metrics_path\t/custom/prom\n"));
+
+        YamlConfiguration blank = new YamlConfiguration();
+        blank.set("metrics.path", "   ");
+        when(plugin.getConfig()).thenReturn(blank);
+        assertTrue(new Config(plugin).toNativeTsv().contains("metrics_path\t/metrics\n"));
+
+        YamlConfiguration withSlash = new YamlConfiguration();
+        withSlash.set("metrics.path", "  /telemetry  ");
+        when(plugin.getConfig()).thenReturn(withSlash);
+        assertTrue(new Config(plugin).toNativeTsv().contains("metrics_path\t/telemetry\n"));
+    }
+
+    @Test
+    void sanitizesNullAndWhitespaceWebhookUrl() {
+        JavaPlugin plugin = mock(JavaPlugin.class);
+
+        YamlConfiguration nullUrl = new YamlConfiguration();
+        nullUrl.set("watch.webhook-url", null);
+        when(plugin.getConfig()).thenReturn(nullUrl);
+        assertTrue(new Config(plugin).toNativeTsv().contains("watch_webhook_url\t\n"));
+
+        YamlConfiguration spacesOnly = new YamlConfiguration();
+        spacesOnly.set("watch.webhook-url", "   \t  ");
+        when(plugin.getConfig()).thenReturn(spacesOnly);
+        assertTrue(new Config(plugin).toNativeTsv().contains("watch_webhook_url\t\n"));
+
+        YamlConfiguration padded = new YamlConfiguration();
+        padded.set("watch.webhook-url", "  http://127.0.0.1:9999/hook \r\n ");
+        when(plugin.getConfig()).thenReturn(padded);
+        assertTrue(new Config(plugin).toNativeTsv()
+                .contains("watch_webhook_url\thttp://127.0.0.1:9999/hook\n"));
+    }
 }
