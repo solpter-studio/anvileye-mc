@@ -110,9 +110,20 @@ impl EngineState {
     }
 
     pub fn reconfigure(&mut self, config_tsv: &str) -> String {
+        let old_hist_dir = self.config.history_dir.clone();
         self.config = EngineConfig::parse_tsv(config_tsv);
         self.watch.apply_config(&self.config);
+        let hist_dir = self.history_dir();
+        if self.config.history_dir != old_hist_dir {
+            self.history.load(&hist_dir, self.config.history_max_entries);
+            self.last_scan = self.history.latest().cloned();
+        } else {
+            self.history
+                .enforce_limit(&hist_dir, self.config.history_max_entries);
+        }
         let metrics_msg = self.metrics.configure(&self.config);
+        self.metrics
+            .sync_history(self.history.all_entries().to_vec());
 
         let mut out = String::from("OK\n");
         if let Some(msg) = metrics_msg {
@@ -120,7 +131,7 @@ impl EngineState {
                 out.push_str(&msg);
                 out.push('\n');
             } else {
-                out.push_str(&format!("INFO\t{msg}\n"));
+                out.push_str(&format!("INFO\t{}\n", clean_tsv(&msg)));
             }
         }
         out.push_str("LINE\t§a[RustScan] Configuración recargada.\n");
@@ -149,17 +160,23 @@ impl EngineState {
         total_chunks: i32,
     ) -> String {
         let scan_id = self.next_scan_id();
+        let safe_type = if crate::model::is_safe_token(&scan_type) {
+            scan_type
+        } else {
+            "scan".to_string()
+        };
+        let safe_target = clean_tsv(&target_label);
         let worlds: Vec<String> = worlds_csv
             .split(',')
-            .map(|s| s.trim().to_string())
+            .map(|s| clean_tsv(s.trim()))
             .filter(|s| !s.is_empty())
             .collect();
         self.active_scans.insert(
             scan_id.clone(),
             ActiveScan::new(
                 scan_id.clone(),
-                scan_type,
-                target_label,
+                safe_type,
+                safe_target,
                 worlds,
                 radius,
                 total_chunks,
@@ -204,6 +221,7 @@ impl EngineState {
         Ok(added)
     }
 
+    #[cfg(test)]
     pub fn feed_block_section(
         &mut self,
         scan_id: &str,
@@ -228,7 +246,27 @@ impl EngineState {
         } else {
             scanner::scan_block_ids(ids, targets, cx, cz, min_y, height, ox, oy, oz)?
         };
+        self.apply_block_section_match(
+            scan_id,
+            world,
+            cx,
+            cz,
+            matched,
+            mark_chunk_done,
+            empty_sections,
+        )
+    }
 
+    pub fn apply_block_section_match(
+        &mut self,
+        scan_id: &str,
+        world: &str,
+        cx: i32,
+        cz: i32,
+        matched: scanner::BlockMatch,
+        mark_chunk_done: bool,
+        empty_sections: i64,
+    ) -> Result<(), String> {
         let scan = self
             .active_scans
             .get_mut(scan_id)
@@ -313,6 +351,7 @@ impl EngineState {
         Ok(scan.scanned_chunks)
     }
 
+    #[cfg(test)]
     pub fn finish_scan(
         &mut self,
         scan_id: &str,
@@ -324,13 +363,49 @@ impl EngineState {
         is_watch: bool,
         manual_watch: bool,
     ) -> Result<String, String> {
+        let (mut out, pending_http) = self.finish_scan_deferred(
+            scan_id,
+            duration_ms,
+            skipped_chunks,
+            palette_skipped,
+            cancelled,
+            auto_export,
+            is_watch,
+            manual_watch,
+        )?;
+        if let Some((url, payload)) = pending_http {
+            out.push_str(&crate::webhook::format_http_delivery(&url, &payload));
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_scan_deferred(
+        &mut self,
+        scan_id: &str,
+        duration_ms: i64,
+        skipped_chunks: i32,
+        palette_skipped: i32,
+        cancelled: bool,
+        auto_export: bool,
+        is_watch: bool,
+        manual_watch: bool,
+    ) -> Result<(String, Option<(String, String)>), String> {
         let active = self
             .active_scans
             .remove(scan_id)
             .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
 
-        let total_entities: i64 = active.entity_totals.values().sum();
-        let total_tiles: i64 = active.tile_totals.values().sum();
+        let total_entities: i64 = active
+            .entity_totals
+            .values()
+            .copied()
+            .fold(0i64, i64::saturating_add);
+        let total_tiles: i64 = active
+            .tile_totals
+            .values()
+            .copied()
+            .fold(0i64, i64::saturating_add);
         let result_total = if active.scan_type == "blocks" {
             active.total
         } else {
@@ -368,11 +443,14 @@ impl EngineState {
 
         if is_watch {
             if cancelled {
-                return Ok("OK\n".to_string());
+                return Ok(("OK\n".to_string(), None));
             }
-            return Ok(self
-                .watch
-                .evaluate(&record, &self.config, &self.metrics, manual_watch));
+            return Ok(self.watch.evaluate_deferred(
+                &record,
+                &self.config,
+                &self.metrics,
+                manual_watch,
+            ));
         }
 
         let mut out = String::from("OK\n");
@@ -404,18 +482,26 @@ impl EngineState {
                     out.push_str(&format!("LINE\t§7Exportado: §f{rel}\n"));
                 }
                 Err(e) => {
-                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {e}\n"));
+                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {}\n", clean_tsv(&e)));
                 }
             }
         }
 
-        Ok(out)
+        Ok((out, None))
     }
 
     pub fn finish_offline(&mut self, outcome: OfflineOutcome) -> String {
         let record = outcome.record;
-        let total_entities: i64 = record.entity_totals.values().sum();
-        let total_tiles: i64 = record.tile_totals.values().sum();
+        let total_entities: i64 = record
+            .entity_totals
+            .values()
+            .copied()
+            .fold(0i64, i64::saturating_add);
+        let total_tiles: i64 = record
+            .tile_totals
+            .values()
+            .copied()
+            .fold(0i64, i64::saturating_add);
 
         if !outcome.cancelled {
             self.last_scan = Some(record.clone());
@@ -487,7 +573,7 @@ impl EngineState {
                     out.push_str(&format!("LINE\t§7Exportado: §f{rel}\n"));
                 }
                 Err(e) => {
-                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {e}\n"));
+                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {}\n", clean_tsv(&e)));
                 }
             }
         }
@@ -701,7 +787,11 @@ impl EngineState {
             let max_kb = (s.max_chunk_nbt_bytes as f64) / 1024.0;
             out.push_str(&format!(
                 "LINE\t§7NBT total: §f{:.2} MiB §7· chunk más pesado: §f{:.1} KiB §7en §f{} [{},{}]\n",
-                total_mb, max_kb, s.max_chunk_world, s.max_chunk_x, s.max_chunk_z
+                total_mb,
+                max_kb,
+                clean_tsv(&s.max_chunk_world),
+                s.max_chunk_x,
+                s.max_chunk_z
             ));
         }
         out.push_str(&format!(
@@ -757,10 +847,11 @@ impl EngineState {
     }
 
     fn format_blocks_summary(&self, r: &ScanRecord, out: &mut String) {
+        let safe_target = clean_tsv(&r.target_label);
         if r.total == 0 {
             out.push_str(&format!(
                 "LINE\t§b[RustScan] §7No se encontraron §f{}§7 en {} chunks ({} ms, id {}).\n",
-                r.target_label, r.chunks_scanned, r.duration_ms, r.scan_id
+                safe_target, r.chunks_scanned, r.duration_ms, r.scan_id
             ));
             append_opt_note(r, out);
             return;
@@ -768,7 +859,7 @@ impl EngineState {
 
         out.push_str(&format!(
             "LINE\t§a[RustScan] §f{} × §e{} §fen {} chunks §7({} ms, id {})\n",
-            r.total, r.target_label, r.chunks_scanned, r.duration_ms, r.scan_id
+            r.total, safe_target, r.chunks_scanned, r.duration_ms, r.scan_id
         ));
         append_opt_note(r, out);
 
@@ -897,6 +988,8 @@ impl EngineState {
     }
 
     pub fn diff_scans(&self, id_a: &str, id_b: &str) -> Result<String, String> {
+        let id_a = id_a.trim();
+        let id_b = id_b.trim();
         let (a, b) = if id_a.is_empty() && id_b.is_empty() {
             self.history.find_latest_pair().ok_or_else(|| {
                 "Necesitas al menos dos escaneos del mismo tipo en el historial.".to_string()
@@ -933,6 +1026,7 @@ impl EngineState {
     }
 
     pub fn get_clusters(&self, id: &str) -> Result<String, String> {
+        let id = id.trim();
         let rec = self.resolve_scan(id).ok_or_else(|| {
             if id.is_empty() {
                 "Todavía no hay ningún escaneo disponible.".to_string()
@@ -949,6 +1043,8 @@ impl EngineState {
     }
 
     pub fn get_heatmap(&self, id: &str, world: &str) -> Result<String, String> {
+        let id = id.trim();
+        let world = world.trim();
         let rec = self.resolve_scan(id).ok_or_else(|| {
             if id.is_empty() {
                 "Todavía no hay ningún escaneo disponible.".to_string()

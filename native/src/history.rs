@@ -20,14 +20,17 @@ impl HistoryStore {
             return;
         };
 
+        let mut seen = std::collections::HashSet::new();
         for line in content.lines() {
             let id = line.trim();
-            if !is_safe_token(id) {
+            if !is_safe_token(id) || !seen.insert(id.to_string()) {
                 continue;
             }
             let file = dir.join(format!("{id}.tsv"));
             if let Some(rec) = read_entry(&file) {
-                self.entries.push(rec);
+                if rec.scan_id == id {
+                    self.entries.push(rec);
+                }
             }
         }
         let before = self.entries.len();
@@ -38,16 +41,33 @@ impl HistoryStore {
     }
 
     pub fn record(&mut self, record: ScanRecord, dir: &Path, max_entries: usize) {
-        if !is_safe_token(&record.scan_id) {
+        if !is_safe_token(&record.scan_id) || !is_safe_token(&record.scan_type) {
             return;
         }
         let id = record.scan_id.clone();
         let serialized = serialize_entry(&record);
+        self.entries.retain(|e| e.scan_id != id);
         self.entries.push(record);
 
-        if fs::create_dir_all(dir).is_ok() {
-            let _ = fs::write(dir.join(format!("{id}.tsv")), serialized);
-            self.trim(dir, max_entries);
+        let disk_ok = fs::create_dir_all(dir).is_ok();
+        if disk_ok {
+            let _ = write_atomic(&dir.join(format!("{id}.tsv")), &serialized);
+        }
+        self.trim_with_disk(dir, max_entries, disk_ok);
+        if disk_ok {
+            let _ = self.write_index(dir);
+        }
+    }
+
+    /// Recorta el historial existente cuando `history_max_entries` disminuye en `reconfigure()`.
+    pub fn enforce_limit(&mut self, dir: &Path, max_entries: usize) {
+        let cap = max_entries.max(1);
+        if self.entries.len() <= cap {
+            return;
+        }
+        let disk_ok = dir.is_dir();
+        self.trim_with_disk(dir, cap, disk_ok);
+        if disk_ok {
             let _ = self.write_index(dir);
         }
     }
@@ -111,14 +131,21 @@ impl HistoryStore {
         None
     }
 
-    fn trim(&mut self, dir: &Path, max_entries: usize) {
+    fn trim_with_disk(&mut self, dir: &Path, max_entries: usize, disk_ok: bool) {
         let cap = max_entries.max(1);
         while self.entries.len() > cap {
             let evicted = self.entries.remove(0);
-            if is_safe_token(&evicted.scan_id) {
+            if disk_ok
+                && is_safe_token(&evicted.scan_id)
+                && !self.entries.iter().any(|e| e.scan_id == evicted.scan_id)
+            {
                 let _ = fs::remove_file(dir.join(format!("{}.tsv", evicted.scan_id)));
             }
         }
+    }
+
+    fn trim(&mut self, dir: &Path, max_entries: usize) {
+        self.trim_with_disk(dir, max_entries, true);
     }
 
     fn write_index(&self, dir: &Path) -> std::io::Result<()> {
@@ -127,7 +154,7 @@ impl HistoryStore {
             out.push_str(&r.scan_id);
             out.push('\n');
         }
-        fs::write(dir.join("index.tsv"), out)
+        write_atomic(&dir.join("index.tsv"), &out)
     }
 
     pub fn format_history_lines(&self, limit: usize) -> String {
@@ -143,10 +170,10 @@ impl HistoryStore {
         for r in items {
             out.push_str(&format!(
                 "LINE\t§e{} §7[{}] §f{} §7· {} · total §f{} §7({} chunks, {} ms)\n",
-                r.scan_id,
-                r.scan_type,
-                r.target_label,
-                r.worlds.join(", "),
+                clean_tsv(&r.scan_id),
+                clean_tsv(&r.scan_type),
+                clean_tsv(&r.target_label),
+                clean_tsv(&r.worlds.join(", ")),
                 r.total,
                 r.chunks_scanned,
                 r.duration_ms
@@ -154,6 +181,20 @@ impl HistoryStore {
         }
         out
     }
+}
+
+fn write_atomic(target: &Path, content: &str) -> std::io::Result<()> {
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tmp");
+    let tmp = target.with_file_name(format!(".{file_name}.tmp"));
+    fs::write(&tmp, content)?;
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn serialize_entry(r: &ScanRecord) -> String {

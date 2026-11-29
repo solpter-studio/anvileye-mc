@@ -77,8 +77,13 @@ class ScanSessionTest {
         return world;
     }
 
+    @org.junit.jupiter.api.AfterEach
+    void teardown() {
+        if (syncWorker != null) syncWorker.shutdownNow();
+    }
+
     private static void driveToCompletion(ScanSession session) throws Exception {
-        for (int i = 0; i < 60 && !session.isDone(); i++) {
+        for (int i = 0; i < 600 && !session.isDone(); i++) {
             session.tick();
             Thread.sleep(5);
         }

@@ -233,8 +233,10 @@ pub struct OfflineOutcome {
 
 pub struct OfflineProgress {
     pub mode: String,
-    pub regions_total: usize,
+    pub regions_total: AtomicUsize,
     pub regions_done: AtomicUsize,
+    pub players_total: AtomicUsize,
+    pub players_done: AtomicUsize,
     pub chunks_scanned: AtomicI32,
     pub corrupt_chunks: AtomicI32,
     pub cancel: AtomicBool,
@@ -259,15 +261,23 @@ impl Drop for ActiveGuard {
 
 pub fn progress_text() -> Option<String> {
     let handle = active_slot().lock().ok()?.clone()?;
+    let secs = handle.start.elapsed().as_secs_f64();
+    if handle.mode == "players" {
+        let pdone = handle.players_done.load(Ordering::Relaxed);
+        let ptotal = handle.players_total.load(Ordering::Relaxed);
+        let pct = if ptotal == 0 { 0 } else { (pdone * 100) / ptotal };
+        return Some(format!(
+            "Escaneando offline players: {pdone}/{ptotal} jugadores ({pct}%) · {secs:.1}s"
+        ));
+    }
     let done = handle.regions_done.load(Ordering::Relaxed);
-    let total = handle.regions_total;
+    let total = handle.regions_total.load(Ordering::Relaxed);
     let chunks = handle.chunks_scanned.load(Ordering::Relaxed);
     let pct = if total == 0 {
         0
     } else {
         (done * 100) / total
     };
-    let secs = handle.start.elapsed().as_secs_f64();
     Some(format!(
         "Escaneando offline {}: {}/{} regiones ({}%) · {} chunks · {:.1}s",
         handle.mode, done, total, pct, chunks, secs
@@ -290,9 +300,11 @@ pub fn resolve_dim_dir(world_dir: &Path) -> PathBuf {
     if world_dir.join("region").is_dir() {
         return world_dir.to_path_buf();
     }
-    let dim_26_ow = world_dir.join("dimensions").join("minecraft").join("overworld");
-    if dim_26_ow.join("region").is_dir() {
-        return dim_26_ow;
+    for dim in ["overworld", "the_nether", "the_end"] {
+        let dim_26 = world_dir.join("dimensions").join("minecraft").join(dim);
+        if dim_26.join("region").is_dir() {
+            return dim_26;
+        }
     }
     let dim_nether = world_dir.join("DIM-1");
     if dim_nether.join("region").is_dir() {
@@ -419,7 +431,7 @@ impl WorkerAcc {
         self.palette_skipped += other.palette_skipped;
         self.empty_sections_skipped += other.empty_sections_skipped;
         self.corrupt_chunks += other.corrupt_chunks;
-        self.total_blocks += other.total_blocks;
+        self.total_blocks = self.total_blocks.saturating_add(other.total_blocks);
         if let Some(n) = other.nearest {
             self.update_nearest(n);
         }
@@ -480,35 +492,19 @@ pub fn run_offline_scan(
     scan_id: String,
 ) -> Result<OfflineOutcome, String> {
     let start = Instant::now();
-    let jobs = if req.mode == "players" {
-        Vec::new()
-    } else {
-        discover_region_jobs(req)?
-    };
-    let scan_players = req.mode == "players"
-        || (req.mode == "items" && req.include_players)
-        || (req.mode == "audit" && req.include_players);
-    let player_files = if scan_players {
-        discover_player_files(req)
-    } else {
-        Vec::new()
-    };
-    let usercache = if !player_files.is_empty() {
-        load_usercache(req)
-    } else {
-        BTreeMap::new()
-    };
-
     let progress = Arc::new(OfflineProgress {
         mode: req.mode.clone(),
-        regions_total: jobs.len(),
+        regions_total: AtomicUsize::new(0),
         regions_done: AtomicUsize::new(0),
+        players_total: AtomicUsize::new(0),
+        players_done: AtomicUsize::new(0),
         chunks_scanned: AtomicI32::new(0),
         corrupt_chunks: AtomicI32::new(0),
         cancel: AtomicBool::new(false),
         start,
     });
 
+    // Adquirir OFFLINE_ACTIVE antes del descubrimiento en disco evita carreras y permite cancelar.
     {
         let mut slot = active_slot()
             .lock()
@@ -519,6 +515,30 @@ pub fn run_offline_scan(
         *slot = Some(Arc::clone(&progress));
     }
     let _guard = ActiveGuard;
+
+    let jobs = if req.mode == "players" || progress.cancel.load(Ordering::Relaxed) {
+        Vec::new()
+    } else {
+        discover_region_jobs(req)?
+    };
+    progress.regions_total.store(jobs.len(), Ordering::Relaxed);
+
+    let scan_players = req.mode == "players"
+        || (req.mode == "items" && req.include_players)
+        || (req.mode == "audit" && req.include_players);
+    let player_files = if scan_players && !progress.cancel.load(Ordering::Relaxed) {
+        discover_player_files(req)
+    } else {
+        Vec::new()
+    };
+    progress
+        .players_total
+        .store(player_files.len(), Ordering::Relaxed);
+    let usercache = if !player_files.is_empty() && !progress.cancel.load(Ordering::Relaxed) {
+        load_usercache(req)
+    } else {
+        BTreeMap::new()
+    };
 
     let hw = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -561,6 +581,7 @@ pub fn run_offline_scan(
                         break;
                     }
                     process_player_file(&players_ref[pidx], cache_ref, req, cfg, &mut local);
+                    prog_ref.players_done.fetch_add(1, Ordering::Relaxed);
                 }
                 if let Ok(mut total) = merged_ref.lock() {
                     total.merge(local);
@@ -996,20 +1017,43 @@ fn process_region_health(
     let mut per_chunk: BTreeMap<(i32, i32), HealthChunkInfo> = BTreeMap::new();
     let region_label = format!("region/r.{}.{}.mca", job.rx, job.rz);
 
-    if region_file.is_file() {
-        if let Ok(bytes) = fs::read(region_file) {
-            let errs = for_each_chunk_detailed(
-                &bytes,
-                region_dir,
-                job.rx,
-                job.rz,
-                req,
-                prog,
-                |cx, cz, nbt_bytes| {
-                    let tiles = nbt::parse_chunk_block_entities(nbt_bytes)?;
-                    for (k, v) in tiles.tile_totals {
-                        *acc.tile_totals.entry(k).or_insert(0) += v;
-                    }
+    if let Some(res) = read_region_file_bounded(region_file) {
+        match res {
+            Ok(bytes) => {
+                let errs = for_each_chunk_detailed(
+                    &bytes,
+                    region_dir,
+                    job.rx,
+                    job.rz,
+                    req,
+                    prog,
+                    |cx, cz, nbt_bytes| {
+                        let tiles = nbt::parse_chunk_block_entities(nbt_bytes)?;
+                        for (k, v) in tiles.tile_totals {
+                            *acc.tile_totals.entry(k).or_insert(0) += v;
+                        }
+                        let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                            rec: ChunkRecord {
+                                world: job.world.clone(),
+                                x: cx,
+                                z: cz,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                        entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
+                        entry.rec.tiles += tiles.tiles;
+                        entry.rec.hoppers += tiles.hoppers;
+                        entry.rec.spawners += tiles.spawners;
+                        if tiles.max_tile_bytes > entry.max_tile_bytes {
+                            entry.max_tile_bytes = tiles.max_tile_bytes;
+                            entry.max_tile_info = tiles.max_tile_info;
+                        }
+                        Ok(())
+                    },
+                );
+                acc.corrupt_chunks += errs.len() as i32;
+                for (cx, cz, reason) in errs {
                     let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
                         rec: ChunkRecord {
                             world: job.world.clone(),
@@ -1019,43 +1063,40 @@ fn process_region_health(
                         },
                         ..Default::default()
                     });
-                    entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
-                    entry.rec.tiles += tiles.tiles;
-                    entry.rec.hoppers += tiles.hoppers;
-                    entry.rec.spawners += tiles.spawners;
-                    if tiles.max_tile_bytes > entry.max_tile_bytes {
-                        entry.max_tile_bytes = tiles.max_tile_bytes;
-                        entry.max_tile_info = tiles.max_tile_info;
-                    }
-                    Ok(())
-                },
-            );
-            acc.corrupt_chunks += errs.len() as i32;
-            for (cx, cz, reason) in errs {
-                let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
-                    rec: ChunkRecord {
+                    entry.rec.score += 1000.0;
+                    acc.health.corrupt_count += 1;
+                    acc.health.critical_count += 1;
+                    acc.findings.push(HealthFinding {
+                        severity: "CRITICAL".to_string(),
+                        category: "corrupt".to_string(),
                         world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                entry.rec.score += 1000.0;
+                        cx,
+                        cz,
+                        x: None,
+                        y: None,
+                        z: None,
+                        nbt_bytes: 0,
+                        risk_score: 1000.0,
+                        detail: format!("chunk corrupto ({region_label}: {reason})"),
+                    });
+                }
+            }
+            Err(reason) => {
+                acc.corrupt_chunks += 1;
                 acc.health.corrupt_count += 1;
                 acc.health.critical_count += 1;
                 acc.findings.push(HealthFinding {
                     severity: "CRITICAL".to_string(),
                     category: "corrupt".to_string(),
                     world: job.world.clone(),
-                    cx,
-                    cz,
+                    cx: job.rx * 32,
+                    cz: job.rz * 32,
                     x: None,
                     y: None,
                     z: None,
                     nbt_bytes: 0,
                     risk_score: 1000.0,
-                    detail: format!("chunk corrupto ({region_label}: {reason})"),
+                    detail: format!("región ilegible ({region_label}: {reason})"),
                 });
             }
         }
@@ -1065,61 +1106,83 @@ fn process_region_health(
     let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
     let entities_label = format!("entities/r.{}.{}.mca", job.rx, job.rz);
 
-    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
-        if let Ok(bytes) = fs::read(&entities_file) {
-            let errs = for_each_chunk_detailed(
-                &bytes,
-                &entities_dir,
-                job.rx,
-                job.rz,
-                req,
-                prog,
-                |cx, cz, nbt_bytes| {
-                    let ents = nbt::parse_chunk_entities(nbt_bytes, None)?;
-                    for (k, v) in ents.entity_totals {
-                        *acc.entity_totals.entry(k).or_insert(0) += v;
-                    }
-                    let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
-                        rec: ChunkRecord {
-                            world: job.world.clone(),
-                            x: cx,
-                            z: cz,
-                            ..Default::default()
+    if !prog.cancel.load(Ordering::Relaxed) {
+        if let Some(res) = read_region_file_bounded(&entities_file) {
+            match res {
+                Ok(bytes) => {
+                    let errs = for_each_chunk_detailed(
+                        &bytes,
+                        &entities_dir,
+                        job.rx,
+                        job.rz,
+                        req,
+                        prog,
+                        |cx, cz, nbt_bytes| {
+                            let ents = nbt::parse_chunk_entities(nbt_bytes, None)?;
+                            for (k, v) in ents.entity_totals {
+                                *acc.entity_totals.entry(k).or_insert(0) += v;
+                            }
+                            let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                                rec: ChunkRecord {
+                                    world: job.world.clone(),
+                                    x: cx,
+                                    z: cz,
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+                            entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
+                            entry.rec.entities += ents.entities;
+                            Ok(())
                         },
-                        ..Default::default()
-                    });
-                    entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
-                    entry.rec.entities += ents.entities;
-                    Ok(())
-                },
-            );
-            acc.corrupt_chunks += errs.len() as i32;
-            for (cx, cz, reason) in errs {
-                let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
-                    rec: ChunkRecord {
+                    );
+                    acc.corrupt_chunks += errs.len() as i32;
+                    for (cx, cz, reason) in errs {
+                        let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                            rec: ChunkRecord {
+                                world: job.world.clone(),
+                                x: cx,
+                                z: cz,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                        entry.rec.score += 1000.0;
+                        acc.health.corrupt_count += 1;
+                        acc.health.critical_count += 1;
+                        acc.findings.push(HealthFinding {
+                            severity: "CRITICAL".to_string(),
+                            category: "corrupt".to_string(),
+                            world: job.world.clone(),
+                            cx,
+                            cz,
+                            x: None,
+                            y: None,
+                            z: None,
+                            nbt_bytes: 0,
+                            risk_score: 1000.0,
+                            detail: format!("entidades corruptas ({entities_label}: {reason})"),
+                        });
+                    }
+                }
+                Err(reason) => {
+                    acc.corrupt_chunks += 1;
+                    acc.health.corrupt_count += 1;
+                    acc.health.critical_count += 1;
+                    acc.findings.push(HealthFinding {
+                        severity: "CRITICAL".to_string(),
+                        category: "corrupt".to_string(),
                         world: job.world.clone(),
-                        x: cx,
-                        z: cz,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                entry.rec.score += 1000.0;
-                acc.health.corrupt_count += 1;
-                acc.health.critical_count += 1;
-                acc.findings.push(HealthFinding {
-                    severity: "CRITICAL".to_string(),
-                    category: "corrupt".to_string(),
-                    world: job.world.clone(),
-                    cx,
-                    cz,
-                    x: None,
-                    y: None,
-                    z: None,
-                    nbt_bytes: 0,
-                    risk_score: 1000.0,
-                    detail: format!("entidades corruptas ({entities_label}: {reason})"),
-                });
+                        cx: job.rx * 32,
+                        cz: job.rz * 32,
+                        x: None,
+                        y: None,
+                        z: None,
+                        nbt_bytes: 0,
+                        risk_score: 1000.0,
+                        detail: format!("región de entidades ilegible ({entities_label}: {reason})"),
+                    });
+                }
             }
         }
     }
@@ -1452,8 +1515,63 @@ fn decompress_payload(ctype: u8, payload: &[u8], out: &mut Vec<u8>) -> Result<()
 
 /// Descomprime payloads LZ4 de Minecraft 1.20.5+ (`ctype = 4`):
 /// soporta tanto el formato nativo `LZ4Block` (lz4-java `LZ4BlockInputStream`)
+/// XXHash32 estándar (semilla `0x9747b28c` usada por `net.jpountz.lz4.LZ4BlockOutputStream`).
+pub fn xxhash32(data: &[u8], seed: u32) -> u32 {
+    const P1: u32 = 0x9E37_79B1;
+    const P2: u32 = 0x85EB_CA77;
+    const P3: u32 = 0xC2B2_AE3D;
+    const P4: u32 = 0x27D4_EB2F;
+    const P5: u32 = 0x1656_67B1;
+
+    let mut i = 0usize;
+    let len = data.len();
+    let mut h32: u32 = if len >= 16 {
+        let mut v1 = seed.wrapping_add(P1).wrapping_add(P2);
+        let mut v2 = seed.wrapping_add(P2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(P1);
+        while i + 16 <= len {
+            let lane = |off: usize| -> u32 {
+                u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+            };
+            v1 = v1.wrapping_add(lane(i).wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1);
+            v2 = v2.wrapping_add(lane(i + 4).wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1);
+            v3 = v3.wrapping_add(lane(i + 8).wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1);
+            v4 = v4.wrapping_add(lane(i + 12).wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1);
+            i += 16;
+        }
+        v1.rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18))
+    } else {
+        seed.wrapping_add(P5)
+    };
+
+    h32 = h32.wrapping_add(len as u32);
+    while i + 4 <= len {
+        let k = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+        h32 = h32.wrapping_add(k.wrapping_mul(P3)).rotate_left(17).wrapping_mul(P4);
+        i += 4;
+    }
+    while i < len {
+        h32 = h32
+            .wrapping_add((data[i] as u32).wrapping_mul(P5))
+            .rotate_left(11)
+            .wrapping_mul(P1);
+        i += 1;
+    }
+    h32 ^= h32 >> 15;
+    h32 = h32.wrapping_mul(P2);
+    h32 ^= h32 >> 13;
+    h32 = h32.wrapping_mul(P3);
+    h32 ^ (h32 >> 16)
+}
+
 /// como LZ4 Frame estándar (`0x184D2204`).
 pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
+    const LZ4_XXHASH_SEED: u32 = 0x9747_B28C;
+
     if payload.starts_with(b"LZ4Block") {
         let mut pos = 0usize;
         while pos < payload.len() {
@@ -1465,6 +1583,10 @@ pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
             }
             let token = payload[pos + 8];
             let method = token & 0xF0;
+            let comp_level = (token & 0x0F) as u32;
+            let max_block_size = 1usize
+                .checked_shl(comp_level.min(16) + 10)
+                .unwrap_or(MAX_DECOMPRESSED_BYTES);
             let comp_len = u32::from_le_bytes([
                 payload[pos + 9],
                 payload[pos + 10],
@@ -1477,13 +1599,18 @@ pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
                 payload[pos + 15],
                 payload[pos + 16],
             ]) as usize;
-            // bytes 17..21 = checksum XXHash32 (28 bits)
+            let stored_check = u32::from_le_bytes([
+                payload[pos + 17],
+                payload[pos + 18],
+                payload[pos + 19],
+                payload[pos + 20],
+            ]);
             pos += 21;
 
             if decomp_len == 0 && comp_len == 0 {
                 break;
             }
-            if out.len().saturating_add(decomp_len) > MAX_DECOMPRESSED_BYTES {
+            if decomp_len > max_block_size || out.len().saturating_add(decomp_len) > MAX_DECOMPRESSED_BYTES {
                 return Err("chunk LZ4 excede el límite de seguridad".to_string());
             }
             let end = pos
@@ -1495,6 +1622,7 @@ pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
             let block = &payload[pos..end];
             pos = end;
 
+            let start_off = out.len();
             match method {
                 0x10 => {
                     if block.len() != decomp_len {
@@ -1503,14 +1631,20 @@ pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
                     out.extend_from_slice(block);
                 }
                 0x20 => {
-                    let dec = lz4_flex::block::decompress(block, decomp_len)
+                    out.resize(start_off + decomp_len, 0);
+                    let written = lz4_flex::block::decompress_into(block, &mut out[start_off..])
                         .map_err(|e| format!("bloque LZ4Block inválido: {e}"))?;
-                    if dec.len() != decomp_len {
+                    if written != decomp_len {
                         return Err("tamaño descomprimido LZ4Block inesperado".to_string());
                     }
-                    out.extend_from_slice(&dec);
                 }
                 other => return Err(format!("método LZ4Block desconocido: 0x{other:02x}")),
+            }
+            let expected_check = xxhash32(&out[start_off..], LZ4_XXHASH_SEED) & 0x0FFF_FFFF;
+            if stored_check != expected_check {
+                return Err(format!(
+                    "checksum XXHash32 LZ4Block inválido (esperado 0x{expected_check:07x}, leído 0x{stored_check:07x})"
+                ));
             }
         }
         return Ok(());
@@ -1521,6 +1655,9 @@ pub fn decompress_lz4(payload: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
             .take((MAX_DECOMPRESSED_BYTES as u64) + 1);
         dec.read_to_end(out)
             .map_err(|e| format!("LZ4 frame inválido: {e}"))?;
+        if out.len() > MAX_DECOMPRESSED_BYTES {
+            return Err("chunk LZ4 excede el límite de seguridad".to_string());
+        }
         return Ok(());
     }
 
@@ -1544,18 +1681,42 @@ fn discover_player_files(req: &OfflineRequest) -> Vec<PlayerFileJob> {
     let mut seen_uuids = BTreeSet::new();
     let mut out = Vec::new();
 
+    let server_canon = req
+        .server_dir
+        .as_ref()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+
+    let within_server = |dir: &Path| -> bool {
+        match &server_canon {
+            Some(root) => {
+                let dc = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                dc.starts_with(root)
+            }
+            None => true,
+        }
+    };
+
     for (world_name, world_path) in &req.worlds {
+        let base_world = normalize_base_world(world_name);
         let mut candidate_dirs: Vec<PathBuf> = Vec::new();
         candidate_dirs.push(world_path.join("playerdata"));
         candidate_dirs.push(world_path.join("players").join("data"));
         // En Paper 26.1+, world.getWorldFolder() apunta a <world_root>/dimensions/<ns>/<dim>;
-        // subimos hasta 4 niveles buscando <world_root>/players/data o <world_root>/playerdata.
+        // subimos hasta 4 niveles sin salir jamás de server_dir.
         let mut anc = world_path.parent();
         for _ in 0..4 {
             let Some(dir) = anc else { break };
+            if !within_server(dir) {
+                break;
+            }
             candidate_dirs.push(dir.join("players").join("data"));
             candidate_dirs.push(dir.join("playerdata"));
             anc = dir.parent();
+        }
+        // En Paper 1.21.x, si se escanea solo world_nether/world_the_end, playerdata vive en <server_dir>/<base_world>/playerdata
+        if let Some(sd) = &req.server_dir {
+            candidate_dirs.push(sd.join(&base_world).join("playerdata"));
+            candidate_dirs.push(sd.join(&base_world).join("players").join("data"));
         }
 
         for pdir in candidate_dirs {
@@ -1587,7 +1748,7 @@ fn discover_player_files(req: &OfflineRequest) -> Vec<PlayerFileJob> {
                 out.push(PlayerFileJob {
                     uuid,
                     path,
-                    default_world: world_name.clone(),
+                    default_world: base_world.clone(),
                 });
             }
         }
@@ -1596,8 +1757,26 @@ fn discover_player_files(req: &OfflineRequest) -> Vec<PlayerFileJob> {
     out
 }
 
+fn normalize_base_world(name: &str) -> String {
+    if let Some(base) = name.strip_suffix("_nether") {
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    if let Some(base) = name.strip_suffix("_the_end") {
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    name.to_string()
+}
+
 fn load_usercache(req: &OfflineRequest) -> BTreeMap<String, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let server_canon = req
+        .server_dir
+        .as_ref()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
     if let Some(sd) = &req.server_dir {
         candidates.push(sd.join("usercache.json"));
     }
@@ -1605,6 +1784,12 @@ fn load_usercache(req: &OfflineRequest) -> BTreeMap<String, String> {
         let mut anc = wp.parent();
         for _ in 0..5 {
             let Some(dir) = anc else { break };
+            if let Some(root) = &server_canon {
+                let dc = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                if !dc.starts_with(root) {
+                    break;
+                }
+            }
             candidates.push(dir.join("usercache.json"));
             anc = dir.parent();
         }
@@ -1671,11 +1856,24 @@ pub fn parse_usercache_json(text: &str) -> BTreeMap<String, String> {
 
 fn extract_json_str(body: &str, key: &str) -> Option<String> {
     let mut chars = body.char_indices().peekable();
+    let mut depth = 0usize;
     while let Some((_, ch)) = chars.next() {
-        if ch != '"' {
-            continue;
+        match ch {
+            '{' | '[' => {
+                depth += 1;
+                continue;
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            '"' => {}
+            _ => continue,
         }
         let k = parse_json_string_content(&mut chars)?;
+        if depth > 0 {
+            continue;
+        }
         // Saltar espacios y comprobar ':'
         while let Some(&(_, ws)) = chars.peek() {
             if ws.is_ascii_whitespace() {
@@ -1764,9 +1962,10 @@ fn decompress_dat(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 fn map_dimension_to_world(dim: &str, default_world: &str) -> String {
     match dim {
+        "" | "minecraft:overworld" => default_world.to_string(),
         "minecraft:the_nether" => format!("{default_world}_nether"),
         "minecraft:the_end" => format!("{default_world}_the_end"),
-        _ => default_world.to_string(),
+        custom => custom.to_string(),
     }
 }
 
@@ -1830,7 +2029,7 @@ fn process_player_file(
         ("EnderChest", res.ender_count, res.ender_nested),
     ] {
         if count >= req.min_count {
-            acc.total_blocks += count;
+            acc.total_blocks = acc.total_blocks.saturating_add(count);
             let rec = acc
                 .chunks
                 .entry((world.clone(), cx, cz))
@@ -1840,7 +2039,20 @@ fn process_player_file(
                     z: cz,
                     ..Default::default()
                 });
-            rec.count += count;
+            rec.count = rec.count.saturating_add(count);
+            let dx = (res.x as f64) - req.origin_x;
+            let dy = (res.y as f64) - req.origin_y;
+            let dz = (res.z as f64) - req.origin_z;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2.is_finite() {
+                acc.update_nearest(NearestBlock {
+                    world: world.clone(),
+                    x: res.x,
+                    y: res.y,
+                    z: res.z,
+                    distance: d2.sqrt(),
+                });
+            }
             acc.containers.push(ContainerHit {
                 world: world.clone(),
                 cx,

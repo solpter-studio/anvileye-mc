@@ -17,6 +17,10 @@ use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn to_java_string(env: &mut JNIEnv, s: String) -> jstring {
+    // Especificación JNI: nunca invocar NewStringUTF con una excepción Java pendiente.
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
     env.new_string(s)
         .map(|js| js.into_raw())
         .unwrap_or(std::ptr::null_mut())
@@ -93,7 +97,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_shutdown(
 ) -> jstring {
     guarded(&mut env, "shutdown", |_| {
         anvil::cancel_active();
-        let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
+        let mut eng = state::engine().lock().unwrap_or_else(|e| e.into_inner());
         eng.shutdown();
         Ok("OK\n".to_string())
     })
@@ -159,24 +163,50 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedBlockSection(
         let id_buf = if ids.is_null() {
             Vec::new()
         } else {
-            let len = env
+            let raw_len = env
                 .get_array_length(&ids)
-                .map_err(|e| format!("array len: {e}"))? as usize;
-            let mut b = vec![0i32; len];
-            if len > 0 {
+                .map_err(|e| format!("array len: {e}"))?;
+            let len = usize::try_from(raw_len)
+                .map_err(|_| format!("array len inválido: {raw_len}"))?;
+            if len == 0 {
+                Vec::new()
+            } else {
+                if height <= 0 || height > 4096 {
+                    return Err(format!("height inválido: {height}"));
+                }
+                let expected_len = 256usize
+                    .checked_mul(height as usize)
+                    .ok_or_else(|| "overflow en tamaño de sección".to_string())?;
+                if len != expected_len {
+                    return Err(format!(
+                        "longitud de sección ({len}) no coincide con 256*height ({expected_len})"
+                    ));
+                }
+                let mut b = Vec::new();
+                b.try_reserve_exact(len)
+                    .map_err(|_| format!("sin memoria para sección de {len} bloques"))?;
+                b.resize(len, 0i32);
                 env.get_int_array_region(&ids, 0, &mut b)
                     .map_err(|e| format!("array read: {e}"))?;
+                b
             }
-            b
         };
 
         let target_buf = if targets.is_null() {
             Vec::new()
         } else {
-            let tlen = env
+            let raw_tlen = env
                 .get_array_length(&targets)
-                .map_err(|e| format!("targets len: {e}"))? as usize;
-            let mut tb = vec![0i32; tlen];
+                .map_err(|e| format!("targets len: {e}"))?;
+            let tlen = usize::try_from(raw_tlen)
+                .map_err(|_| format!("targets len inválido: {raw_tlen}"))?;
+            if tlen > 4096 {
+                return Err(format!("demasiados targets: {tlen}"));
+            }
+            let mut tb = Vec::new();
+            tb.try_reserve_exact(tlen)
+                .map_err(|_| "sin memoria para targets".to_string())?;
+            tb.resize(tlen, 0i32);
             if tlen > 0 {
                 env.get_int_array_region(&targets, 0, &mut tb)
                     .map_err(|e| format!("targets read: {e}"))?;
@@ -184,19 +214,33 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedBlockSection(
             tb
         };
 
+        // Escaneo CPU puro fuera del mutex ENGINE para no bloquear al hilo principal.
+        let matched = if id_buf.is_empty() {
+            scanner::BlockMatch {
+                count: 0,
+                nearest: None,
+            }
+        } else {
+            scanner::scan_block_ids(
+                &id_buf,
+                &target_buf,
+                chunk_x,
+                chunk_z,
+                min_y,
+                height,
+                ox,
+                oy,
+                oz,
+            )?
+        };
+
         let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
-        eng.feed_block_section(
+        eng.apply_block_section_match(
             &id,
             &w,
             chunk_x,
             chunk_z,
-            &id_buf,
-            &target_buf,
-            min_y,
-            height,
-            ox,
-            oy,
-            oz,
+            matched,
             mark_done != 0,
             empty_sections,
         )?;
@@ -251,17 +295,24 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_finishScan(
 ) -> jstring {
     guarded(&mut env, "finishScan", |env| {
         let id = read_str(env, &scan_id)?;
-        let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
-        eng.finish_scan(
-            &id,
-            duration_ms,
-            skipped_chunks,
-            palette_skipped,
-            cancelled != 0,
-            auto_export != 0,
-            is_watch != 0,
-            manual_watch != 0,
-        )
+        let (mut out, pending_http) = {
+            let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
+            eng.finish_scan_deferred(
+                &id,
+                duration_ms,
+                skipped_chunks,
+                palette_skipped,
+                cancelled != 0,
+                auto_export != 0,
+                is_watch != 0,
+                manual_watch != 0,
+            )?
+        };
+        // I/O HTTP del webhook fuera del mutex global ENGINE (nunca bloquea el tick de Paper).
+        if let Some((url, payload)) = pending_http {
+            out.push_str(&webhook::format_http_delivery(&url, &payload));
+        }
+        Ok(out)
     })
 }
 
@@ -388,8 +439,10 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_updateServerMetric
     tps: jdouble,
     mspt: jdouble,
 ) {
+    // Lock-free sobre atómicos globales: el main thread de Paper jamás se bloquea esperando ENGINE.
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Ok(eng) = state::engine().lock() {
+        metrics::store_live_server_sample(tps, mspt);
+        if let Ok(eng) = state::engine().try_lock() {
             eng.metrics.update_server(tps, mspt);
         }
     }));

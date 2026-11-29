@@ -244,7 +244,9 @@ fn watch_cooldown_expires_and_allows_subsequent_auto_alert() {
     assert_eq!(watch.alerts_fired, 1);
 
     // Tras expirar los 30s de cooldown, la siguiente alerta automática vuelve a disparar
-    watch.last_alert_ms = watch.last_alert_ms.saturating_sub(31_000);
+    watch.last_alert_at = watch
+        .last_alert_at
+        .and_then(|t| t.checked_sub(std::time::Duration::from_secs(31)));
     let out3 = watch.evaluate(&rec, &cfg, &metrics, false);
     assert!(out3.contains("ALERT\tworld\t0\t0\t"), "{out3}");
     assert_eq!(watch.alerts_fired, 2);

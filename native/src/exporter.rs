@@ -120,13 +120,22 @@ pub fn to_json(r: &ScanRecord) -> String {
             if i > 0 {
                 sb.push(',');
             }
+            let opt_i32 = |v: Option<i32>| -> String {
+                match v {
+                    Some(n) => n.to_string(),
+                    None => "null".to_string(),
+                }
+            };
             sb.push_str(&format!(
-                "{{\"severity\":\"{}\",\"category\":\"{}\",\"world\":\"{}\",\"chunkX\":{},\"chunkZ\":{},\"nbtBytes\":{},\"riskScore\":{:.2},\"detail\":\"{}\"}}",
+                "{{\"severity\":\"{}\",\"category\":\"{}\",\"world\":\"{}\",\"chunkX\":{},\"chunkZ\":{},\"x\":{},\"y\":{},\"z\":{},\"nbtBytes\":{},\"riskScore\":{:.2},\"detail\":\"{}\"}}",
                 json_escape(&f.severity),
                 json_escape(&f.category),
                 json_escape(&f.world),
                 f.cx,
                 f.cz,
+                opt_i32(f.x),
+                opt_i32(f.y),
+                opt_i32(f.z),
                 f.nbt_bytes,
                 finite_or_zero(f.risk_score),
                 json_escape(&f.detail)
@@ -217,13 +226,18 @@ pub fn to_csv(r: &ScanRecord) -> String {
 }
 
 fn csv_cell(s: &str) -> String {
-    // Neutraliza CSV Formula Injection (Excel/Calc) en celdas de texto que comienzan con =, +, -, @, \t o \r.
+    // Neutraliza CSV Formula Injection (Excel/Calc) en celdas de texto que comienzan con =, +, -, @, \t, \r, \n o espacios + fórmula.
     let neutralized;
-    let val = if s
+    let first_dangerous = s
         .as_bytes()
         .first()
-        .is_some_and(|b| matches!(b, b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r'))
-    {
+        .is_some_and(|b| matches!(b, b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n'));
+    let trimmed_dangerous = s
+        .trim_start()
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'=' | b'+' | b'-' | b'@'));
+    let val = if first_dangerous || trimmed_dangerous {
         neutralized = format!("'{s}");
         neutralized.as_str()
     } else {

@@ -912,78 +912,92 @@ fn scan_entity_items_list(
         return Ok(());
     }
     for _ in 0..(len as usize) {
-        let mut kind = String::new();
-        let mut pos = (0i32, 0i32, 0i32);
-        let mut direct = 0i64;
-        let mut nested = 0i64;
-        loop {
-            let et = r.read_u8()?;
-            if et == TAG_END {
-                break;
+        scan_single_entity_items(r, targets, min_count, hits, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn scan_single_entity_items(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    min_count: i64,
+    hits: &mut Vec<RawContainerHit>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en entidad".to_string());
+    }
+    let mut kind = String::new();
+    let mut pos = (0i32, 0i32, 0i32);
+    let mut direct = 0i64;
+    let mut nested = 0i64;
+    loop {
+        let et = r.read_u8()?;
+        if et == TAG_END {
+            break;
+        }
+        let ename = r.read_str()?;
+        match (ename, et) {
+            ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
+            ("Pos", TAG_LIST) => {
+                let pt = r.read_u8()?;
+                let plen = r.read_i32()?;
+                if pt == TAG_DOUBLE && plen == 3 {
+                    let px = r.read_f64()?;
+                    let py = r.read_f64()?;
+                    let pz = r.read_f64()?;
+                    if px.is_finite() && py.is_finite() && pz.is_finite() {
+                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+                    }
+                } else if plen > 0 {
+                    r.skip_list_payload(pt, plen, depth + 1)?;
+                }
             }
-            let ename = r.read_str()?;
-            match (ename, et) {
-                ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
-                ("Pos", TAG_LIST) => {
-                    let pt = r.read_u8()?;
-                    let plen = r.read_i32()?;
-                    if pt == TAG_DOUBLE && plen == 3 {
-                        let px = r.read_f64()?;
-                        let py = r.read_f64()?;
-                        let pz = r.read_f64()?;
-                        if px.is_finite() && py.is_finite() && pz.is_finite() {
-                            pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
-                        }
-                    } else if plen > 0 {
-                        r.skip_list_payload(pt, plen, depth + 1)?;
+            ("Items" | "HandItems" | "ArmorItems" | "Inventory", TAG_LIST) => {
+                let (d, n) = scan_item_list(r, targets, false, depth + 1)?;
+                direct = direct.saturating_add(d);
+                nested = nested.saturating_add(n);
+            }
+            ("Item" | "item" | "body_armor_item" | "SaddleItem", TAG_COMPOUND) => {
+                let (d, n) = scan_item_stack(r, targets, false, depth + 1)?;
+                direct = direct.saturating_add(d);
+                nested = nested.saturating_add(n);
+            }
+            ("equipment", TAG_COMPOUND) => {
+                loop {
+                    let st = r.read_u8()?;
+                    if st == TAG_END {
+                        break;
+                    }
+                    let _slot_name = r.read_str()?;
+                    if st == TAG_COMPOUND {
+                        let (d, n) = scan_item_stack(r, targets, false, depth + 2)?;
+                        direct = direct.saturating_add(d);
+                        nested = nested.saturating_add(n);
+                    } else {
+                        r.skip_tag(st, depth + 2)?;
                     }
                 }
-                ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
-                    let (d, n) = scan_item_list(r, targets, false, depth + 2)?;
-                    direct = direct.saturating_add(d);
-                    nested = nested.saturating_add(n);
-                }
-                ("Item", TAG_COMPOUND) => {
-                    let (d, n) = scan_item_stack(r, targets, false, depth + 2)?;
-                    direct = direct.saturating_add(d);
-                    nested = nested.saturating_add(n);
-                }
-                ("equipment", TAG_COMPOUND) => {
-                    loop {
-                        let st = r.read_u8()?;
-                        if st == TAG_END {
-                            break;
-                        }
-                        let _slot_name = r.read_str()?;
-                        if st == TAG_COMPOUND {
-                            let (d, n) = scan_item_stack(r, targets, false, depth + 3)?;
-                            direct += d;
-                            nested += n;
-                        } else {
-                            r.skip_tag(st, depth + 3)?;
-                        }
-                    }
-                }
-                ("Passengers", TAG_LIST) => {
-                    scan_entity_items_list(r, targets, min_count, hits, depth + 1)?;
-                }
-                _ => r.skip_tag(et, depth + 1)?,
             }
+            ("Passengers", TAG_LIST) => {
+                scan_entity_items_list(r, targets, min_count, hits, depth + 1)?;
+            }
+            _ => r.skip_tag(et, depth + 1)?,
         }
-        let total = direct.saturating_add(nested);
-        if total >= min_count {
-            hits.push(RawContainerHit {
-                x: pos.0,
-                y: pos.1,
-                z: pos.2,
-                kind: format!(
-                    "ENTITY:{}",
-                    if kind.is_empty() { "UNKNOWN" } else { &kind }
-                ),
-                count: total,
-                nested_count: nested,
-            });
-        }
+    }
+    let total = direct.saturating_add(nested);
+    if total >= min_count {
+        hits.push(RawContainerHit {
+            x: pos.0,
+            y: pos.1,
+            z: pos.2,
+            kind: format!(
+                "ENTITY:{}",
+                if kind.is_empty() { "UNKNOWN" } else { &kind }
+            ),
+            count: total,
+            nested_count: nested,
+        });
     }
     Ok(())
 }
@@ -1113,7 +1127,13 @@ fn scan_item_components(
                     }
                 }
             }
-            ("minecraft:bundle_contents" | "bundle_contents", TAG_LIST) => {
+            (
+                "minecraft:bundle_contents"
+                | "bundle_contents"
+                | "minecraft:charged_projectiles"
+                | "charged_projectiles",
+                TAG_LIST,
+            ) => {
                 let (d, n) = scan_item_list(r, targets, true, depth + 1)?;
                 inner = inner.saturating_add(d).saturating_add(n);
             }
@@ -1220,6 +1240,26 @@ pub fn parse_player_items(
                         out.inv_nested = out.inv_nested.saturating_add(n);
                     } else {
                         r.skip_tag(st, 3)?;
+                    }
+                }
+            }
+            ("RootVehicle", TAG_COMPOUND) => {
+                // Jugadores desconectados montados en burro/mula/llama/chest_boat
+                loop {
+                    let vt = r.read_u8()?;
+                    if vt == TAG_END {
+                        break;
+                    }
+                    let vname = r.read_str()?;
+                    if vname == "Entity" && vt == TAG_COMPOUND {
+                        let mut v_hits = Vec::new();
+                        scan_single_entity_items(&mut r, targets, 1, &mut v_hits, 3)?;
+                        for vh in v_hits {
+                            out.inv_count = out.inv_count.saturating_add(vh.count);
+                            out.inv_nested = out.inv_nested.saturating_add(vh.count);
+                        }
+                    } else {
+                        r.skip_tag(vt, 3)?;
                     }
                 }
             }
@@ -1386,71 +1426,84 @@ fn scan_entity_audit_list(
         return Ok(());
     }
     for _ in 0..(len as usize) {
-        let mut kind = String::new();
-        let mut pos = (0i32, 0i32, 0i32);
-        let mut local: Vec<(&'static str, &'static str, String)> = Vec::new();
-        loop {
-            let et = r.read_u8()?;
-            if et == TAG_END {
-                break;
+        scan_single_entity_audit(r, rules, out, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn scan_single_entity_audit(
+    r: &mut NbtReader<'_>,
+    rules: &AuditRules<'_>,
+    out: &mut Vec<RawAuditIssue>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en audit de entidad".to_string());
+    }
+    let mut kind = String::new();
+    let mut pos = (0i32, 0i32, 0i32);
+    let mut local: Vec<(&'static str, &'static str, String)> = Vec::new();
+    loop {
+        let et = r.read_u8()?;
+        if et == TAG_END {
+            break;
+        }
+        let ename = r.read_str()?;
+        match (ename, et) {
+            ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
+            ("Pos", TAG_LIST) => {
+                let pt = r.read_u8()?;
+                let plen = r.read_i32()?;
+                if pt == TAG_DOUBLE && plen == 3 {
+                    let px = r.read_f64()?;
+                    let py = r.read_f64()?;
+                    let pz = r.read_f64()?;
+                    if px.is_finite() && py.is_finite() && pz.is_finite() {
+                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+                    }
+                } else if plen > 0 {
+                    r.skip_list_payload(pt, plen, depth + 1)?;
+                }
             }
-            let ename = r.read_str()?;
-            match (ename, et) {
-                ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
-                ("Pos", TAG_LIST) => {
-                    let pt = r.read_u8()?;
-                    let plen = r.read_i32()?;
-                    if pt == TAG_DOUBLE && plen == 3 {
-                        let px = r.read_f64()?;
-                        let py = r.read_f64()?;
-                        let pz = r.read_f64()?;
-                        if px.is_finite() && py.is_finite() && pz.is_finite() {
-                            pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
-                        }
-                    } else if plen > 0 {
-                        r.skip_list_payload(pt, plen, depth + 1)?;
+            ("Items" | "HandItems" | "ArmorItems" | "Inventory", TAG_LIST) => {
+                audit_item_list(r, rules, false, &mut local, depth + 1)?;
+            }
+            ("Item" | "item" | "body_armor_item" | "SaddleItem", TAG_COMPOUND) => {
+                audit_item_stack(r, rules, false, &mut local, depth + 1)?;
+            }
+            ("equipment", TAG_COMPOUND) => {
+                loop {
+                    let st = r.read_u8()?;
+                    if st == TAG_END {
+                        break;
+                    }
+                    let _slot = r.read_str()?;
+                    if st == TAG_COMPOUND {
+                        audit_item_stack(r, rules, false, &mut local, depth + 2)?;
+                    } else {
+                        r.skip_tag(st, depth + 2)?;
                     }
                 }
-                ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
-                    audit_item_list(r, rules, false, &mut local, depth + 2)?;
-                }
-                ("Item", TAG_COMPOUND) => {
-                    audit_item_stack(r, rules, false, &mut local, depth + 2)?;
-                }
-                ("equipment", TAG_COMPOUND) => {
-                    loop {
-                        let st = r.read_u8()?;
-                        if st == TAG_END {
-                            break;
-                        }
-                        let _slot = r.read_str()?;
-                        if st == TAG_COMPOUND {
-                            audit_item_stack(r, rules, false, &mut local, depth + 3)?;
-                        } else {
-                            r.skip_tag(st, depth + 3)?;
-                        }
-                    }
-                }
-                ("Passengers", TAG_LIST) => {
-                    scan_entity_audit_list(r, rules, out, depth + 1)?;
-                }
-                _ => r.skip_tag(et, depth + 1)?,
             }
+            ("Passengers", TAG_LIST) => {
+                scan_entity_audit_list(r, rules, out, depth + 1)?;
+            }
+            _ => r.skip_tag(et, depth + 1)?,
         }
-        let ckind = format!(
-            "ENTITY:{}",
-            if kind.is_empty() { "UNKNOWN" } else { &kind }
-        );
-        for (sev, cat, det) in local {
-            out.push(RawAuditIssue {
-                severity: sev,
-                category: cat,
-                x: pos.0,
-                y: pos.1,
-                z: pos.2,
-                detail: format!("{ckind} ({},{},{}): {det}", pos.0, pos.1, pos.2),
-            });
-        }
+    }
+    let ckind = format!(
+        "ENTITY:{}",
+        if kind.is_empty() { "UNKNOWN" } else { &kind }
+    );
+    for (sev, cat, det) in local {
+        out.push(RawAuditIssue {
+            severity: sev,
+            category: cat,
+            x: pos.0,
+            y: pos.1,
+            z: pos.2,
+            detail: format!("{ckind} ({},{},{}): {det}", pos.0, pos.1, pos.2),
+        });
     }
     Ok(())
 }
@@ -1507,6 +1560,24 @@ pub fn parse_player_audit(
                         audit_item_stack(&mut r, rules, false, &mut inv_issues, 3)?;
                     } else {
                         r.skip_tag(st, 3)?;
+                    }
+                }
+            }
+            ("RootVehicle", TAG_COMPOUND) => {
+                loop {
+                    let vt = r.read_u8()?;
+                    if vt == TAG_END {
+                        break;
+                    }
+                    let vname = r.read_str()?;
+                    if vname == "Entity" && vt == TAG_COMPOUND {
+                        let mut vehicle_issues = Vec::new();
+                        scan_single_entity_audit(&mut r, rules, &mut vehicle_issues, 3)?;
+                        for vi in vehicle_issues {
+                            inv_issues.push((vi.severity, vi.category, format!("RootVehicle {}", vi.detail)));
+                        }
+                    } else {
+                        r.skip_tag(vt, 3)?;
                     }
                 }
             }
@@ -1733,7 +1804,13 @@ fn audit_item_components(
                     }
                 }
             }
-            ("minecraft:bundle_contents" | "bundle_contents", TAG_LIST) => {
+            (
+                "minecraft:bundle_contents"
+                | "bundle_contents"
+                | "minecraft:charged_projectiles"
+                | "charged_projectiles",
+                TAG_LIST,
+            ) => {
                 audit_item_list(r, rules, true, out, depth + 1)?;
             }
             _ => r.skip_tag(nt, depth + 1)?,
@@ -1944,6 +2021,9 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
         || name.ends_with("_boots")
         || name.ends_with("_horse_armor")
         || name.ends_with("_nautilus_armor")
+        || name.ends_with("_harness")
+        || name.ends_with("_bucket")
+        || name.ends_with("_banner_pattern")
         || name.ends_with("_bed")
         || name.ends_with("_boat")
         || name.ends_with("_raft")
@@ -1962,6 +2042,8 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
                 | "crossbow"
                 | "shield"
                 | "enchanted_book"
+                | "knowledge_book"
+                | "debug_stick"
                 | "flint_and_steel"
                 | "shears"
                 | "fishing_rod"
@@ -1974,10 +2056,6 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
                 | "turtle_helmet"
                 | "goat_horn"
                 | "writable_book"
-                | "water_bucket"
-                | "lava_bucket"
-                | "milk_bucket"
-                | "powder_snow_bucket"
                 | "mushroom_stew"
                 | "rabbit_stew"
                 | "beetroot_soup"
@@ -1995,6 +2073,8 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
             "ender_pearl"
                 | "snowball"
                 | "egg"
+                | "blue_egg"
+                | "brown_egg"
                 | "bucket"
                 | "honey_bottle"
                 | "armor_stand"
@@ -2046,6 +2126,12 @@ fn find_enchant_conflicts(enchants: &[(String, i32)]) -> Vec<(&'static str, &'st
         ("sharpness", "bane_of_arthropods"),
         ("smite", "bane_of_arthropods"),
         ("density", "breach"),
+        ("density", "sharpness"),
+        ("density", "smite"),
+        ("density", "bane_of_arthropods"),
+        ("breach", "sharpness"),
+        ("breach", "smite"),
+        ("breach", "bane_of_arthropods"),
     ];
     let mut conflicts = Vec::new();
     for &(a, b) in pairs {

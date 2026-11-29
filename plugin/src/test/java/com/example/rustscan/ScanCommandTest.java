@@ -99,6 +99,7 @@ class ScanCommandTest {
     @Test
     void tabCompleteCoversSubcommandsHistoryWorldsAndFlags() {
         CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
         when(manager.historyIds()).thenReturn(List.of("aa112233", "bb445566"));
 
         List<String> root = command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"h"});
@@ -252,6 +253,7 @@ class ScanCommandTest {
     @Test
     void tabCompleteCoversExportTypeWorldSingleBlocksCommaAndOutOfRange() {
         CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
 
         assertEquals(List.of("csv", "json"),
                 command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"export", ""}));
@@ -373,7 +375,8 @@ class ScanCommandTest {
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
-        when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
+        java.io.File fakeWorldDir = java.nio.file.Path.of("target", "fake-world").toAbsolutePath().toFile();
+        when(world.getWorldFolder()).thenReturn(fakeWorldDir);
 
         ArgumentCaptor<String> reqCap = ArgumentCaptor.forClass(String.class);
         @SuppressWarnings("unchecked")
@@ -411,7 +414,7 @@ class ScanCommandTest {
         assertTrue(reqs.get(0).contains("radius\t-1\n"), reqs.get(0));
         assertTrue(reqs.get(0).contains("y_range\t-64\t16\n"), reqs.get(0));
         assertTrue(reqs.get(0).contains("auto_export\ttrue\n"), reqs.get(0));
-        assertTrue(reqs.get(0).contains("world\tworld\t/tmp/fake-world\n"), reqs.get(0));
+        assertTrue(reqs.get(0).contains("world\tworld\t" + java.nio.file.Path.of("target", "fake-world").toAbsolutePath() + "\n"), reqs.get(0));
         assertEquals(List.of(world), saveCap.getAllValues().get(0));
 
         assertTrue(reqs.get(1).contains("mode\tlag\n"), reqs.get(1));
@@ -440,12 +443,14 @@ class ScanCommandTest {
         CommandSender op = mock(CommandSender.class);
         when(op.hasPermission(anyString())).thenReturn(true);
 
+        java.io.File fakeWorldDir = java.nio.file.Path.of("target", "fake-world").toAbsolutePath().toFile();
+        java.io.File fakeServerDir = java.nio.file.Path.of("target", "server-root").toAbsolutePath().toFile();
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
-        when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
+        when(world.getWorldFolder()).thenReturn(fakeWorldDir);
 
         ArgumentCaptor<String> reqCap = ArgumentCaptor.forClass(String.class);
         when(manager.startOffline(eq(op), reqCap.capture(), anyList(), anyString())).thenReturn(true);
@@ -460,7 +465,7 @@ class ScanCommandTest {
 
         try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
             bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
-            bukkit.when(Bukkit::getWorldContainer).thenReturn(new java.io.File("/tmp/server-root"));
+            bukkit.when(Bukkit::getWorldContainer).thenReturn(fakeServerDir);
 
             cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"web"});
             verify(manager).metrics(op);
@@ -474,11 +479,28 @@ class ScanCommandTest {
         List<String> reqs = reqCap.getAllValues();
         assertEquals(4, reqs.size());
         assertTrue(reqs.get(0).contains("mode\tplayers\n") && reqs.get(0).contains("include_players\ttrue\n"));
-        assertTrue(reqs.get(0).contains("server_dir\t/tmp/server-root\n"));
+        assertTrue(reqs.get(0).contains("server_dir\t" + fakeServerDir.toPath().toAbsolutePath() + "\n"));
         assertTrue(reqs.get(1).contains("mode\titems\n") && reqs.get(1).contains("include_players\ttrue\n"));
         assertTrue(reqs.get(2).contains("mode\taudit\n") && reqs.get(2).contains("include_players\ttrue\n"));
         assertTrue(reqs.get(3).contains("mode\taudit\n") && !reqs.get(3).contains("include_players\ttrue\n"));
         assertFalse(ScanManager.isFolia());
+
+        // TabComplete sin permiso rustscan.use no filtra historial ni subcomandos
+        CommandSender unpriv = mock(CommandSender.class);
+        when(unpriv.hasPermission(anyString())).thenReturn(false);
+        assertTrue(cmd.onTabComplete(unpriv, bukkitCmd, "rscan", new String[]{""}).isEmpty());
+        assertTrue(cmd.onTabComplete(unpriv, bukkitCmd, "rscan", new String[]{"diff", ""}).isEmpty());
+
+        // Flags accesibles incluso en arg 2/3 (ej. /rscan lag --<TAB>)
+        assertTrue(cmd.onTabComplete(op, bukkitCmd, "rscan", new String[]{"lag", "--"}).contains("--offline"));
+        assertTrue(cmd.onTabComplete(op, bukkitCmd, "rscan", new String[]{"offline", "lag", "--"}).contains("--save"));
+
+        // Materiales LEGACY_* rechazados en /rscan blocks
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"blocks", "legacy_stone"});
+            verify(op).sendMessage("§cMaterial inválido: legacy_stone");
+        }
     }
 
     @Test
@@ -491,7 +513,8 @@ class ScanCommandTest {
         when(world.getMinHeight()).thenReturn(-64);
         when(world.getMaxHeight()).thenReturn(320);
         when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
-        when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
+        java.io.File fakeWorldDir = java.nio.file.Path.of("target", "fake-world").toAbsolutePath().toFile();
+        when(world.getWorldFolder()).thenReturn(fakeWorldDir);
 
         ArgumentCaptor<String> reqCap = ArgumentCaptor.forClass(String.class);
         when(manager.startOffline(eq(op), reqCap.capture(), anyList(), anyString())).thenReturn(true);

@@ -181,7 +181,7 @@ pub fn parse_tile_batch(input: &str) -> Result<TileBatchResult, String> {
                 let dy = y as f64 - origin.1;
                 let dz = z as f64 - origin.2;
                 let d2 = dx * dx + dy * dy + dz * dz;
-                if best.as_ref().map_or(true, |b| d2 < b.4) {
+                if d2.is_finite() && best.as_ref().map_or(true, |b| d2 < b.4) {
                     best = Some((key.0.clone(), x, y, z, d2));
                 }
             }
@@ -247,8 +247,8 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                 let z: i32 = parts[3]
                     .parse()
                     .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
-                let total_entities = num(4, "entidades")?;
-                let total_tiles = num(5, "tiles")?;
+                let total_entities = num(4, "entidades")?.max(0);
+                let total_tiles = num(5, "tiles")?.max(0);
 
                 let entry = chunks
                     .entry((world.clone(), x, z))
@@ -266,7 +266,7 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                     return Err(format!("línea {}: ENTITY incompleto", line_no + 1));
                 }
                 let name = parts[4].to_string();
-                let count = num(5, "count")?;
+                let count = num(5, "count")?.max(0);
                 let slot = entity_totals.entry(name).or_insert(0);
                 *slot = slot.saturating_add(count);
             }
@@ -282,7 +282,7 @@ pub fn analyze_stats_batch(input: &str, cfg: &EngineConfig) -> Result<StatsBatch
                     .parse()
                     .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
                 let name = parts[4].to_string();
-                let count = num(5, "count")?;
+                let count = num(5, "count")?.max(0);
 
                 let entry = chunks
                     .entry((world.clone(), x, z))

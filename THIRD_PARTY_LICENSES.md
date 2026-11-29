@@ -26,7 +26,7 @@ statically links the following open-source Rust crates, all under permissive lic
 | `twox-hash` | 2.1.5 | `MIT` |
 | `walkdir` | 2.5.1 | `Unlicense / MIT` |
 | `winapi-util` *(Windows only)* | 0.1.11 | `Unlicense OR MIT` |
-| `windows-sys` / `windows-targets` / `windows-link` *(Windows only)* | 0.45 / 0.61 | `MIT OR Apache-2.0` |
+| `windows-sys` / `windows-targets` / `windows_x86_64_msvc` / `windows-link` *(Windows only)* | 0.45.0 / 0.42.2 / 0.42.2 / 0.61.2 / 0.2.1 | `MIT OR Apache-2.0` |
 
 ## Provided & Test-Only Java Dependencies (not redistributed in the JAR)
 

@@ -35,10 +35,11 @@ public final class ScanManager {
 
     private final RustScanPlugin plugin;
     private final ExecutorService worker;
+    private final ExecutorService offlineWorker;
     private final HttpClient tlsClient;
     private final NativeBridge.Backend nativeApi;
     private final Object scanLock = new Object();
-    private Config config;
+    private volatile Config config;
     private ScanSession active;
     private volatile boolean offlineActive;
     private volatile boolean shuttingDown;
@@ -97,6 +98,11 @@ public final class ScanManager {
             t.setDaemon(true);
             return t;
         });
+        this.offlineWorker = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "RustScan-Offline");
+            t.setDaemon(true);
+            return t;
+        });
         this.tlsClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
 
         String initOut = NativeBridge.init(
@@ -104,8 +110,10 @@ public final class ScanManager {
                 config.toNativeTsv());
         renderNativeOutput(Bukkit.getConsoleSender(), initOut);
 
-        this.samplerCancel = runTimer(this::sampleServer, 1L, 20L);
-        if (watchEnabled) scheduleWatch();
+        if (!FOLIA) {
+            this.samplerCancel = runTimer(this::sampleServer, 1L, 20L);
+            if (watchEnabled) scheduleWatch();
+        }
     }
 
     ScanManager(RustScanPlugin plugin, Config config, ExecutorService worker, NativeBridge.Backend nativeApi) {
@@ -113,6 +121,7 @@ public final class ScanManager {
         this.config = config;
         this.watchEnabled = config.watchEnabled;
         this.worker = worker;
+        this.offlineWorker = worker;
         this.nativeApi = nativeApi;
         this.tlsClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     }
@@ -155,15 +164,19 @@ public final class ScanManager {
             offlineActive = true;
         }
         try {
-            if (worldsToSave != null && !FOLIA) {
-                for (World w : worldsToSave) {
-                    try {
-                        w.save();
-                    } catch (Throwable ignored) {}
+            if (worldsToSave != null && !worldsToSave.isEmpty()) {
+                if (FOLIA) {
+                    sender.sendMessage("§e[RustScan] Nota: --save se omite en Folia; leyendo archivos .mca actuales en disco.");
+                } else {
+                    for (World w : worldsToSave) {
+                        try {
+                            w.save();
+                        } catch (Throwable ignored) {}
+                    }
                 }
             }
             sender.sendMessage(startMessage);
-            worker.execute(() -> {
+            offlineWorker.execute(() -> {
                 String out;
                 try {
                     out = nativeApi.runOfflineScan(requestTsv);
@@ -204,6 +217,8 @@ public final class ScanManager {
             }
             cancelScanTask();
             plugin.getLogger().severe("Error inesperado en tick de escaneo: " + t);
+            session.cancel();
+            session.finish();
             return;
         }
         if (session.isDone()) {
@@ -224,9 +239,15 @@ public final class ScanManager {
     }
 
     public void status(CommandSender sender) {
-        if (active != null) {
-            sender.sendMessage("§b[RustScan] §f" + active.progressText());
-        } else if (offlineActive) {
+        ScanSession current;
+        boolean off;
+        synchronized (scanLock) {
+            current = active;
+            off = offlineActive;
+        }
+        if (current != null) {
+            sender.sendMessage("§b[RustScan] §f" + current.progressText());
+        } else if (off) {
             String progress = nativeApi.offlineProgress();
             if (progress == null || progress.isBlank() || progress.startsWith("ERR")) {
                 sender.sendMessage("§b[RustScan] §fEscaneando regiones offline (.mca)...");
@@ -239,12 +260,18 @@ public final class ScanManager {
     }
 
     public void cancel(CommandSender sender) {
-        if (active != null) {
-            active.cancel();
+        ScanSession current;
+        boolean off;
+        synchronized (scanLock) {
+            current = active;
+            off = offlineActive;
+        }
+        if (current != null) {
+            current.cancel();
             sender.sendMessage("§e[RustScan] Cancelando el escaneo...");
             return;
         }
-        if (offlineActive) {
+        if (off) {
             nativeApi.cancelOfflineScan();
             sender.sendMessage("§e[RustScan] Cancelando el escaneo offline...");
             return;
@@ -372,37 +399,54 @@ public final class ScanManager {
 
     public void reload(CommandSender sender) {
         plugin.reloadConfig();
-        this.config = new Config(plugin);
-        this.watchEnabled = config.watchEnabled;
-        cancelWatchTask();
-        if (watchEnabled) scheduleWatch();
-        renderNativeOutput(sender, NativeBridge.configure(config.toNativeTsv()));
+        Config next = new Config(plugin);
+        synchronized (scanLock) {
+            this.config = next;
+            this.watchEnabled = next.watchEnabled;
+            cancelWatchTask();
+            if (watchEnabled && !FOLIA) scheduleWatch();
+        }
+        renderNativeOutput(sender, NativeBridge.configure(next.toNativeTsv()));
     }
 
     public void shutdown() {
-        shuttingDown = true;
-        cancelWatchTask();
-        cancelScanTask();
-        if (samplerCancel != null) {
-            samplerCancel.run();
+        ScanSession current;
+        boolean off;
+        Runnable sampler;
+        synchronized (scanLock) {
+            shuttingDown = true;
+            cancelWatchTask();
+            cancelScanTask();
+            sampler = samplerCancel;
             samplerCancel = null;
-        }
-        if (active != null) {
-            active.cancel();
+            current = active;
             active = null;
-        }
-        if (offlineActive) {
-            nativeApi.cancelOfflineScan();
+            off = offlineActive;
             offlineActive = false;
         }
-        NativeBridge.shutdown();
-        worker.shutdown();
+        if (sampler != null) sampler.run();
+        if (current != null) current.cancel();
+        if (off) nativeApi.cancelOfflineScan();
+
+        // Drenar workers ANTES de apagar el motor nativo Rust para evitar mutaciones post-shutdown.
+        shutdownExecutor(worker);
+        if (offlineWorker != worker) {
+            shutdownExecutor(offlineWorker);
+        }
         try {
-            if (!worker.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
-                worker.shutdownNow();
+            tlsClient.close();
+        } catch (Throwable ignored) {}
+        NativeBridge.shutdown();
+    }
+
+    private static void shutdownExecutor(ExecutorService exec) {
+        exec.shutdown();
+        try {
+            if (!exec.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                exec.shutdownNow();
             }
         } catch (InterruptedException e) {
-            worker.shutdownNow();
+            exec.shutdownNow();
             Thread.currentThread().interrupt();
         }
     }
@@ -562,7 +606,7 @@ public final class ScanManager {
             int bx = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cx * 16L + 8L));
             int bz = (int) Math.max(-30_000_000L, Math.min(30_000_000L, cz * 16L + 8L));
             int by = safeSurfaceY(world, cx, cz, bx, bz);
-            String cmd = player.getWorld().equals(world)
+            String cmd = (!FOLIA && player.getWorld().equals(world))
                     ? "/tp " + bx + " " + by + " " + bz
                     : "/execute in " + world.getKey() + " run tp @s " + bx + " " + by + " " + bz;
             String hover = info == null
@@ -592,7 +636,7 @@ public final class ScanManager {
             sender.sendMessage(legacy);
             return;
         }
-        String cmd = player.getWorld().equals(world)
+        String cmd = (!FOLIA && player.getWorld().equals(world))
                 ? "/tp " + x + " " + y + " " + z
                 : "/execute in " + world.getKey() + " run tp @s " + x + " " + y + " " + z;
         player.sendMessage(LegacyComponentSerializer.legacySection().deserialize(legacy)
@@ -620,15 +664,28 @@ public final class ScanManager {
     }
 
     private void scheduleWatch() {
-        long ticks = config.watchIntervalSeconds * 20L;
-        watchCancel = runTimer(() -> triggerWatch(null, false), ticks, ticks);
+        synchronized (scanLock) {
+            if (FOLIA || shuttingDown) return;
+            long ticks = config.watchIntervalSeconds * 20L;
+            watchCancel = runTimer(() -> triggerWatch(null, false), ticks, ticks);
+        }
     }
 
     private void cancelScanTask() {
-        if (scanCancel != null) { scanCancel.run(); scanCancel = null; }
+        Runnable r;
+        synchronized (scanLock) {
+            r = scanCancel;
+            scanCancel = null;
+        }
+        if (r != null) r.run();
     }
 
     private void cancelWatchTask() {
-        if (watchCancel != null) { watchCancel.run(); watchCancel = null; }
+        Runnable r;
+        synchronized (scanLock) {
+            r = watchCancel;
+            watchCancel = null;
+        }
+        if (r != null) r.run();
     }
 }

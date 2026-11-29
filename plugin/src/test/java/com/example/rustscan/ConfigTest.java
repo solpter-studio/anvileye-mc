@@ -182,5 +182,10 @@ class ConfigTest {
         assertTrue(tsv.contains("entity_weight\t1.0\n"), tsv);
         assertTrue(tsv.contains("tile_weight\t1.0E9\n"), tsv);
         assertFalse(tsv.contains("\ntop_chunks\t1\n"), tsv);
+        // audit.banned-items: [] emite sentinel explícito __EMPTY__ para permitir desactivar la lista
+        YamlConfiguration emptyBanned = new YamlConfiguration();
+        emptyBanned.set("audit.banned-items", List.of());
+        when(plugin.getConfig()).thenReturn(emptyBanned);
+        assertTrue(new Config(plugin).toNativeTsv().contains("audit_banned_items\t__EMPTY__\n"));
     }
 }

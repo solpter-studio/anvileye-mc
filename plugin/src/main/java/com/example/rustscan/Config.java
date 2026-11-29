@@ -12,6 +12,7 @@ public final class Config {
     public final int blockMaxRadius;
     public final int maxWorlds;
     public final int chunkBatch;
+    public final int blockBudgetMs;
     public final int blockYMin;
     public final int blockYMax;
     public final boolean tileFastPath;
@@ -32,6 +33,7 @@ public final class Config {
         this.blockMaxRadius = clamp(c.getInt("block-max-radius", 8), 0, maxRadius);
         this.maxWorlds = clamp(c.getInt("scan.max-worlds", 4), 1, 64);
         this.chunkBatch = clamp(c.getInt("scan.batch-chunks", 8), 1, 256);
+        this.blockBudgetMs = clamp(c.getInt("scan.block-budget-ms", 4), 1, 50);
         this.blockYMin = c.getInt("scan.block-y-min", -64);
         this.blockYMax = c.getInt("scan.block-y-max", 128);
         this.tileFastPath = c.getBoolean("scan.tile-fast-path", true);
@@ -74,13 +76,13 @@ public final class Config {
         append(sb, "health_tile_threshold", clamp(c.getInt("health.tile-threshold", 32), 1, 1_000_000));
         append(sb, "health_hopper_threshold", clamp(c.getInt("health.hopper-threshold", 16), 1, 1_000_000));
         append(sb, "health_score_threshold", sanitizeDouble(c.getDouble("health.score-threshold", 50.0), 1.0, 1e9, 50.0));
-        List<String> banned = c.getStringList("audit.banned-items");
-        if (!banned.isEmpty()) {
+        if (c.contains("audit.banned-items")) {
+            List<String> banned = c.getStringList("audit.banned-items");
             String joined = banned.stream()
                     .map(s -> sanitizeString(s, ""))
                     .filter(s -> !s.isEmpty())
                     .reduce((a, b) -> a + "," + b)
-                    .orElse("");
+                    .orElse("__EMPTY__");
             append(sb, "audit_banned_items", joined);
         }
         append(sb, "audit_flag_spawn_eggs", c.getBoolean("audit.flag-spawn-eggs", true));

@@ -656,12 +656,23 @@ fn http_hardening_slowloris_large_cookies_fragmented_tcp_and_url_encoded_token()
     );
     assert!(enc_resp.starts_with("HTTP/1.1 200 OK"), "{enc_resp}");
 
-    // 6) Ronda 2 #7: Authorization: bearer (minúsculas, RFC 7235) -> 200 OK
+    // 6) Ronda 2 #7: Authorization: bearer (minúsculas, RFC 7235) -> 200 OK + headers de seguridad anti-fuga
     let lower_bearer = send_raw_http(
         port,
         "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: bearer s3cr+t/tok=1%2\r\nConnection: close\r\n\r\n",
     );
     assert!(lower_bearer.starts_with("HTTP/1.1 200 OK"), "{lower_bearer}");
+    assert!(lower_bearer.contains("Referrer-Policy: no-referrer"), "{lower_bearer}");
+    assert!(lower_bearer.contains("Cache-Control: no-store"), "{lower_bearer}");
+
+    // 6b) Token incorrecto -> 401; línea vacía -> 400
+    let wrong_tok = send_raw_http(
+        port,
+        "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong-token\r\nConnection: close\r\n\r\n",
+    );
+    assert!(wrong_tok.starts_with("HTTP/1.1 401"), "{wrong_tok}");
+    let empty_req = send_raw_http(port, "\r\n\r\n");
+    assert!(empty_req.starts_with("HTTP/1.1 400"), "{empty_req}");
 
     // 7) Ronda 2 #9a: HEAD /health -> 200 sin body, POST -> 405 con Allow: GET, HEAD
     let head_resp = send_raw_http(

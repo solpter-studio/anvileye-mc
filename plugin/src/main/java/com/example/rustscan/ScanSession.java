@@ -42,7 +42,7 @@ public final class ScanSession {
             "CRAFTER", "TRIAL_SPAWNER", "VAULT", "END_PORTAL", "END_GATEWAY",
             "CHISELED_BOOKSHELF", "COMMAND_BLOCK", "CHAIN_COMMAND_BLOCK",
             "REPEATING_COMMAND_BLOCK", "STRUCTURE_BLOCK", "JIGSAW",
-            "FLOWER_POT", "DECORATED_POT");
+            "DECORATED_POT");
 
     private final RustScanPlugin plugin;
     private final Config config;
@@ -216,6 +216,7 @@ public final class ScanSession {
 
     private static boolean isTileMaterial(Material m) {
         String n = m.name();
+        if (n.equals("PISTON_HEAD")) return false;
         return TILE_NAMES.contains(n) || n.equals("SHULKER_BOX") || n.endsWith("_SHULKER_BOX")
                 || n.contains("SIGN") || n.equals("BED") || n.endsWith("_BED")
                 || n.equals("BANNER") || n.endsWith("_BANNER")
@@ -267,7 +268,8 @@ public final class ScanSession {
         if (mode == Mode.BLOCKS) {
             String yInfo = targets.size() == 1
                     ? "Y " + targets.get(0).minY + ".." + targets.get(0).maxY
-                    : "Y configurado " + config.blockYMin + ".." + config.blockYMax;
+                    : "Y " + targets.stream().mapToInt(t -> t.minY).min().orElse(config.blockYMin)
+                            + ".." + targets.stream().mapToInt(t -> t.maxY).max().orElse(config.blockYMax);
             String path = tileFastPath ? "ruta tile entities"
                     : (palettePrefilter ? "ruta snapshot async (palette+secciones)"
                             : "ruta snapshot async (secciones)");
@@ -342,35 +344,44 @@ public final class ScanSession {
 
     private void tickBlocks() {
         int batchSize = Math.max(1, config.chunkBatch);
-        int inspectLimit = batchSize * 8;
+        int inspectLimit = Math.max(batchSize * 8, 64);
+        long budgetDeadline = System.nanoTime() + config.blockBudgetMs * 1_000_000L;
         List<SnapshotJob> batch = new ArrayList<>(batchSize);
         StringBuilder emptyTsv = new StringBuilder();
         int inspected = 0;
         int emptyCount = 0;
 
         while (batch.size() < batchSize && inspected < inspectLimit && advanceChunk()) {
+            inspected++;
             Target t = currentTarget;
             if (!t.world.isChunkLoaded(currentCx, currentCz)) {
                 skippedChunks++;
+                if (inspected >= 16 && System.nanoTime() >= budgetDeadline) break;
                 continue;
             }
-            inspected++;
             Chunk chunk = t.world.getChunkAt(currentCx, currentCz);
             if (palettePrefilter && !chunkContainsAny(chunk, targetBlockData)) {
                 paletteSkippedChunks++;
                 emptyCount++;
-                emptyTsv.append(t.world.getName()).append('\t').append(currentCx)
+                emptyTsv.append(cleanTsv(t.world.getName())).append('\t').append(currentCx)
                         .append('\t').append(currentCz).append('\n');
+                if (System.nanoTime() >= budgetDeadline) break;
                 continue;
             }
-            batch.add(new SnapshotJob(t.world.getName(), currentCx, currentCz,
+            batch.add(new SnapshotJob(cleanTsv(t.world.getName()), currentCx, currentCz,
                     t.worldMinY, t.minY, t.maxY,
                     t.origin.getX(), t.origin.getY(), t.origin.getZ(),
                     chunk.getChunkSnapshot(false, false, false)));
+            if (System.nanoTime() >= budgetDeadline) break;
         }
 
         if (emptyCount > 0) {
-            nativeApi.recordEmptyChunks(scanId, emptyTsv.toString());
+            String emptyRes = nativeApi.recordEmptyChunks(scanId, emptyTsv.toString());
+            if (emptyRes == null || emptyRes.startsWith("ERR")) {
+                error = "Núcleo Rust: " + emptyRes;
+                done = true;
+                return;
+            }
             scannedChunks += emptyCount;
         }
         if (!batch.isEmpty()) {
@@ -425,17 +436,22 @@ public final class ScanSession {
 
     private void tickTiles() {
         int batchSize = Math.max(1, config.chunkBatch);
+        int inspectLimit = Math.max(batchSize * 16, 128);
+        long budgetDeadline = System.nanoTime() + config.blockBudgetMs * 1_000_000L;
         StringBuilder sb = new StringBuilder(256 * batchSize);
         int count = 0;
+        int inspected = 0;
 
-        while (count < batchSize && advanceChunk()) {
+        while (count < batchSize && inspected < inspectLimit && advanceChunk()) {
+            inspected++;
             Target t = currentTarget;
             if (!t.world.isChunkLoaded(currentCx, currentCz)) {
                 skippedChunks++;
+                if (inspected >= 16 && System.nanoTime() >= budgetDeadline) break;
                 continue;
             }
             Chunk chunk = t.world.getChunkAt(currentCx, currentCz);
-            sb.append("CHUNK\t").append(t.world.getName()).append('\t').append(currentCx)
+            sb.append("CHUNK\t").append(cleanTsv(t.world.getName())).append('\t').append(currentCx)
                     .append('\t').append(currentCz).append('\t').append(t.origin.getX())
                     .append('\t').append(t.origin.getY()).append('\t').append(t.origin.getZ()).append('\n');
             for (BlockState state : chunk.getTileEntities(false)) {
@@ -446,6 +462,7 @@ public final class ScanSession {
                         .append('\t').append(state.getZ()).append('\n');
             }
             count++;
+            if (System.nanoTime() >= budgetDeadline) break;
         }
 
         if (count > 0) {
@@ -456,13 +473,18 @@ public final class ScanSession {
 
     private void tickStats() {
         int batchSize = Math.max(1, config.chunkBatch);
+        int inspectLimit = Math.max(batchSize * 16, 128);
+        long budgetDeadline = System.nanoTime() + config.blockBudgetMs * 1_000_000L;
         StringBuilder sb = new StringBuilder(256 * batchSize);
         int count = 0;
+        int inspected = 0;
 
-        while (count < batchSize && advanceChunk()) {
+        while (count < batchSize && inspected < inspectLimit && advanceChunk()) {
+            inspected++;
             Target t = currentTarget;
             if (!t.world.isChunkLoaded(currentCx, currentCz)) {
                 skippedChunks++;
+                if (inspected >= 16 && System.nanoTime() >= budgetDeadline) break;
                 continue;
             }
             Chunk chunk = t.world.getChunkAt(currentCx, currentCz);
@@ -483,7 +505,7 @@ public final class ScanSession {
                 tileTotal++;
             }
 
-            String w = t.world.getName();
+            String w = cleanTsv(t.world.getName());
             sb.append("CHUNK\t").append(w).append('\t').append(currentCx).append('\t')
                     .append(currentCz).append('\t').append(entTotal).append('\t').append(tileTotal).append('\n');
             for (var e : entities.entrySet()) {
@@ -495,6 +517,7 @@ public final class ScanSession {
                         .append(currentCz).append('\t').append(e.getKey()).append('\t').append(e.getValue()).append('\n');
             }
             count++;
+            if (System.nanoTime() >= budgetDeadline) break;
         }
 
         if (count > 0) {
@@ -554,10 +577,11 @@ public final class ScanSession {
         long now = System.nanoTime();
         if (now - lastProgressNanos < 500_000_000L) return;
         lastProgressNanos = now;
+        int processed = scannedChunks + skippedChunks;
+        int pct = totalChunks == 0 ? 100 : (int) Math.min(100, processed * 100L / totalChunks);
         if (sender instanceof Player player) {
-            int pct = totalChunks == 0 ? 100 : (int) Math.min(100, scannedChunks * 100L / totalChunks);
             player.sendActionBar(Component.text(
-                    "RustScan " + scannedChunks + "/" + totalChunks + " chunks (" + pct + "%)"));
+                    "RustScan " + processed + "/" + totalChunks + " chunks (" + pct + "%)"));
         }
     }
 
@@ -584,11 +608,17 @@ public final class ScanSession {
 
         try {
             worker.execute(() -> {
-                String out = nativeApi.finishScan(
-                        id, durationMs, skipped, palSkipped, wasCancelled, autoExport, isWatch, manualWatch);
+                String out;
+                try {
+                    out = nativeApi.finishScan(
+                            id, durationMs, skipped, palSkipped, wasCancelled, autoExport, isWatch, manualWatch);
+                } catch (Throwable t) {
+                    out = "ERR\t1\tError al finalizar escaneo: " + t.getMessage();
+                }
+                String finalOut = out;
                 ScanManager mgr = plugin.scans();
                 if (mgr != null) {
-                    mgr.runOnMain(() -> mgr.renderNativeOutput(sender, out));
+                    mgr.runOnMain(() -> mgr.renderNativeOutput(sender, finalOut));
                 }
             });
         } catch (RuntimeException ignored) {}

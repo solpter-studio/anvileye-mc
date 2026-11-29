@@ -348,17 +348,34 @@ tr:hover td{background:#182234}
 </main>
 <div class="toast" id="toast"></div>
 <script>
-const tok = new URLSearchParams(location.search).get('token') || '';
-const q = tok ? ('?token=' + encodeURIComponent(tok)) : '';
-const qa = tok ? ('&token=' + encodeURIComponent(tok)) : '';
-const api = p => fetch(p + (p.includes('?') ? qa : q)).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+// Extrae ?token= sin convertir '+' en espacio (compatible con tokens Base64) y lo retira de la URL.
+function readRawToken(){
+  const m = location.search.match(/(?:^|[?&])token=([^&]*)/);
+  if(!m) return '';
+  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+}
+const tok = readRawToken();
+if(tok && history.replaceState){
+  const cleanUrl = location.pathname + location.hash;
+  try { history.replaceState(null, '', cleanUrl); } catch {}
+}
+const authHeaders = tok ? { 'Authorization': 'Bearer ' + tok } : {};
+const api = p => fetch(p, { headers: authHeaders, cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+const toInt = v => Math.trunc(Number(v) || 0);
 
-let historyList = [], curScan = null, curWorld = '', autoOn = true;
+let historyList = [], curScan = null, curWorld = '', autoOn = true, loadSeq = 0;
 let cam = { x: 0, z: 0, cell: 24 }, drag = null;
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800);}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function copyTp(x,y,z){const c=`/tp ${Number(x)|0} ${Number(y)|0} ${Number(z)|0}`;if(navigator.clipboard)navigator.clipboard.writeText(c);toast('Copiado: '+c);}
+function copyTp(x,y,z){
+  const c=`/tp ${toInt(x)} ${toInt(y)} ${toInt(z)}`;
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(c).then(()=>toast('Copiado: '+c)).catch(()=>toast('Comando: '+c));
+  } else {
+    toast('Comando: '+c);
+  }
+}
 
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab,.panel').forEach(el=>el.classList.remove('active'));
@@ -393,35 +410,46 @@ function drawSpark(pts){
 }
 
 async function refreshHistory(selectId){
-  historyList = await api('/api/history');
-  const sel = document.getElementById('scanSel');
-  const dA = document.getElementById('diffA'), dB = document.getElementById('diffB');
-  const prev = selectId || sel.value;
-  [sel, dA, dB].forEach(s => s.innerHTML = '');
-  historyList.forEach(h => {
-    const lbl = `${h.scanId} [${h.type}] ${h.target} (${h.chunksScanned} ch, ${h.durationMs}ms)`;
-    [sel, dA, dB].forEach(s => { const o=document.createElement('option'); o.value=h.scanId; o.textContent=lbl; s.appendChild(o); });
-  });
-  if(prev && historyList.some(h=>h.scanId===prev)) sel.value = prev;
-  if(historyList.length>=2){ dB.value=historyList[0].scanId; dA.value=historyList[1].scanId; }
-  if(sel.value) await loadScan(sel.value);
-  else document.getElementById('scanInfo').textContent = 'Sin escaneos todavía. Ejecuta /rscan en el servidor.';
+  try{
+    historyList = await api('/api/history');
+    const sel = document.getElementById('scanSel');
+    const dA = document.getElementById('diffA'), dB = document.getElementById('diffB');
+    const prev = selectId || sel.value;
+    [sel, dA, dB].forEach(s => s.innerHTML = '');
+    historyList.forEach(h => {
+      const lbl = `${h.scanId} [${h.type}] ${h.target} (${h.chunksScanned} ch, ${h.durationMs}ms)`;
+      [sel, dA, dB].forEach(s => { const o=document.createElement('option'); o.value=h.scanId; o.textContent=lbl; s.appendChild(o); });
+    });
+    if(prev && historyList.some(h=>h.scanId===prev)) sel.value = prev;
+    if(historyList.length>=2){ dB.value=historyList[0].scanId; dA.value=historyList[1].scanId; }
+    if(sel.value) await loadScan(sel.value);
+    else document.getElementById('scanInfo').textContent = 'Sin escaneos todavía. Ejecuta /rscan en el servidor.';
+  }catch(e){
+    document.getElementById('scanInfo').textContent = 'Error cargando historial: ' + e.message;
+  }
 }
 
 async function loadScan(id){
-  curScan = await api('/api/scan/' + encodeURIComponent(id));
-  const ws = [...new Set((curScan.chunks||[]).map(c=>c.world))];
-  const wsel = document.getElementById('worldSel');
-  wsel.innerHTML = '';
-  ws.forEach(w=>{const o=document.createElement('option');o.value=w;o.textContent=w;wsel.appendChild(o);});
-  curWorld = ws[0] || '';
-  document.getElementById('scanInfo').textContent =
-    `ID ${curScan.scanId} · ${curScan.type} (${curScan.target}) · ${curScan.chunksScanned} chunks · total ${curScan.total} · ${curScan.durationMs} ms`;
-  centerCam();
-  drawHeatmap();
-  renderContainers();
-  renderFindings();
-  loadClusters(id);
+  const seq = ++loadSeq;
+  try{
+    const scan = await api('/api/scan/' + encodeURIComponent(id));
+    if(seq !== loadSeq) return;
+    curScan = scan;
+    const ws = [...new Set((curScan.chunks||[]).map(c=>c.world))];
+    const wsel = document.getElementById('worldSel');
+    wsel.innerHTML = '';
+    ws.forEach(w=>{const o=document.createElement('option');o.value=w;o.textContent=w;wsel.appendChild(o);});
+    curWorld = ws[0] || '';
+    document.getElementById('scanInfo').textContent =
+      `ID ${curScan.scanId} · ${curScan.type} (${curScan.target}) · ${curScan.chunksScanned} chunks · total ${curScan.total} · ${curScan.durationMs} ms`;
+    centerCam();
+    drawHeatmap();
+    renderContainers();
+    renderFindings();
+    loadClusters(id, seq);
+  }catch(e){
+    if(seq === loadSeq) document.getElementById('scanInfo').textContent = 'Error cargando escaneo: ' + e.message;
+  }
 }
 
 function metricOf(ch){
@@ -493,10 +521,10 @@ function renderContainers(){
   const list=(curScan?.containers||[]).filter(c=>!f||(c.kind+c.world).toLowerCase().includes(f));
   document.getElementById('contCount').textContent=`${list.length} contenedor(es)`;
   document.getElementById('contBody').innerHTML=list.slice(0,200).map(c=>{
-    const x=Number(c.x)|0,y=Number(c.y)|0,z=Number(c.z)|0;
+    const x=toInt(c.x),y=toInt(c.y),z=toInt(c.z);
     return `<tr>
-    <td>${esc(c.world)} [${Number(c.chunkX)|0},${Number(c.chunkZ)|0}] (${x}, ${y}, ${z})</td>
-    <td><b>${esc(c.kind)}</b></td><td>${Number(c.count)|0}</td><td>${Number(c.nestedCount)|0}</td>
+    <td>${esc(c.world)} [${toInt(c.chunkX)},${toInt(c.chunkZ)}] (${x}, ${y}, ${z})</td>
+    <td><b>${esc(c.kind)}</b></td><td>${toInt(c.count)}</td><td>${toInt(c.nestedCount)}</td>
     <td><button onclick="copyTp(${x},${y},${z})">Copiar /tp</button></td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted">Sin contenedores en este escaneo.</td></tr>';
 }
@@ -508,38 +536,58 @@ function renderFindings(){
   document.getElementById('findCount').textContent=`${list.length} hallazgo(s)`;
   document.getElementById('findBody').innerHTML=list.slice(0,200).map(x=>{
     const sevCls=(x.severity==='CRITICAL'||x.severity==='WARN')?x.severity:'';
-    const cx=Number(x.chunkX)|0,cz=Number(x.chunkZ)|0;
+    const cx=toInt(x.chunkX),cz=toInt(x.chunkZ);
+    const tx=x.x!=null?toInt(x.x):cx*16+8, ty=x.y!=null?toInt(x.y):64, tz=x.z!=null?toInt(x.z):cz*16+8;
     return `<tr>
     <td><span class="sev ${sevCls}">${esc(x.severity)}</span></td>
     <td>${esc(x.category)}</td><td>${esc(x.world)} [${cx},${cz}]</td>
     <td>${Number(x.riskScore||0).toFixed(1)}</td><td>${esc(x.detail)}</td>
-    <td><button onclick="copyTp(${cx*16+8},64,${cz*16+8})">Copiar /tp</button></td></tr>`;
+    <td><button onclick="copyTp(${tx},${ty},${tz})">Copiar /tp</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">Sin hallazgos en este escaneo.</td></tr>';
 }
 
-async function loadClusters(id){
-  const data = await api('/api/clusters/' + encodeURIComponent(id));
-  document.getElementById('clusterMeta').textContent = `${data.clusters.length} cluster(s) detectados en ${data.scanId}`;
-  document.getElementById('clusterCards').innerHTML = data.clusters.slice(0,30).map((c,i)=>{
-    const px=Number(c.peakX)|0,pz=Number(c.peakZ)|0;
-    return `<div class="card">
-    <h4>#${i+1} ${esc(c.world)} [${Number(c.minX)|0}..${Number(c.maxX)|0}, ${Number(c.minZ)|0}..${Number(c.maxZ)|0}]</h4>
-    <div>Valor total: <b>${Number(c.totalValue||0).toFixed(1)}</b> (${Number(c.chunks)|0} chunks)</div>
-    <div class="muted">Pico [${px},${pz}] · Ent ${Number(c.entities)|0} · Tiles ${Number(c.tiles)|0} · Hoppers ${Number(c.hoppers)|0} · Spawners ${Number(c.spawners)|0}</div>
-    <button style="margin-top:8px" onclick="copyTp(${px*16+8},64,${pz*16+8})">Copiar /tp pico</button></div>`;
-  }).join('') || '<div class="muted">Sin clusters activos.</div>';
+async function loadClusters(id, seq){
+  try{
+    const data = await api('/api/clusters/' + encodeURIComponent(id));
+    if(seq != null && seq !== loadSeq) return;
+    document.getElementById('clusterMeta').textContent = `${data.clusters.length} cluster(s) detectados en ${data.scanId}`;
+    document.getElementById('clusterCards').innerHTML = data.clusters.slice(0,30).map((c,i)=>{
+      const px=toInt(c.peakX),pz=toInt(c.peakZ);
+      return `<div class="card">
+      <h4>#${i+1} ${esc(c.world)} [${toInt(c.minX)}..${toInt(c.maxX)}, ${toInt(c.minZ)}..${toInt(c.maxZ)}]</h4>
+      <div>Valor total: <b>${Number(c.totalValue||0).toFixed(1)}</b> (${toInt(c.chunks)} chunks)</div>
+      <div class="muted">Pico [${px},${pz}] · Ent ${toInt(c.entities)} · Tiles ${toInt(c.tiles)} · Hoppers ${toInt(c.hoppers)} · Spawners ${toInt(c.spawners)}</div>
+      <button style="margin-top:8px" onclick="copyTp(${px*16+8},64,${pz*16+8})">Copiar /tp pico</button></div>`;
+    }).join('') || '<div class="muted">Sin clusters activos.</div>';
+  }catch(e){
+    if(seq == null || seq === loadSeq) document.getElementById('clusterMeta').textContent = 'Error cargando clusters: ' + e.message;
+  }
+}
+
+async function downloadAuth(url, filename){
+  try{
+    const res = await fetch(url, { headers: authHeaders, cache: 'no-store' });
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const obj = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = obj; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(obj), 1000);
+  }catch(e){ toast('Error descarga: ' + e.message); }
 }
 
 document.getElementById('runDiff').onclick=async()=>{
   const a=document.getElementById('diffA').value,b=document.getElementById('diffB').value;
   try{
     const d=await api(`/api/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
-    const rows=d.chunkDeltas.slice(0,50).map(c=>`<tr><td>${esc(c.world)} [${Number(c.chunkX)|0},${Number(c.chunkZ)|0}]</td><td>${Number(c.before||0).toFixed(1)}</td><td>${Number(c.after||0).toFixed(1)}</td><td><b>${c.delta>=0?'+':''}${Number(c.delta||0).toFixed(1)}</b></td></tr>`).join('');
-    document.getElementById('diffOut').innerHTML=`<div><b>${esc(d.idA)} → ${esc(d.idB)}</b> [${esc(d.type)}] · total ${Number(d.totalA)|0} → ${Number(d.totalB)|0} (${d.deltaTotal>=0?'+':''}${Number(d.deltaTotal)|0})</div>
+    const rows=d.chunkDeltas.slice(0,50).map(c=>`<tr><td>${esc(c.world)} [${toInt(c.chunkX)},${toInt(c.chunkZ)}]</td><td>${Number(c.before||0).toFixed(1)}</td><td>${Number(c.after||0).toFixed(1)}</td><td><b>${c.delta>=0?'+':''}${Number(c.delta||0).toFixed(1)}</b></td></tr>`).join('');
+    document.getElementById('diffOut').innerHTML=`<div><b>${esc(d.idA)} → ${esc(d.idB)}</b> [${esc(d.type)}] · total ${toInt(d.totalA)} → ${toInt(d.totalB)} (${d.deltaTotal>=0?'+':''}${toInt(d.deltaTotal)})</div>
       <table><thead><tr><th>Chunk</th><th>Antes</th><th>Después</th><th>Delta</th></tr></thead><tbody>${rows||'<tr><td colspan="4" class="muted">Sin cambios.</td></tr>'}</tbody></table>`;
   }catch(e){document.getElementById('diffOut').textContent='No se pueden comparar: '+e.message;}
 };
 
+window.addEventListener('resize', () => { if(curScan) drawHeatmap(); });
 document.getElementById('scanSel').onchange=e=>loadScan(e.target.value);
 document.getElementById('worldSel').onchange=e=>{curWorld=e.target.value;centerCam();drawHeatmap();};
 document.getElementById('contFilter').oninput=renderContainers;
@@ -547,8 +595,8 @@ document.getElementById('sevFilter').onchange=renderFindings;
 document.getElementById('findFilter').oninput=renderFindings;
 document.getElementById('refreshBtn').onclick=()=>{refreshOverview();refreshHistory();};
 document.getElementById('autoBtn').onclick=e=>{autoOn=!autoOn;e.target.textContent='Auto: '+(autoOn?'ON':'OFF');};
-document.getElementById('dlJson').onclick=()=>{if(curScan)location.href=`/api/scan/${encodeURIComponent(curScan.scanId)}${q}`;};
-document.getElementById('dlCsv').onclick=()=>{if(curScan)location.href=`/api/scan/${encodeURIComponent(curScan.scanId)}.csv${q}`;};
+document.getElementById('dlJson').onclick=()=>{if(curScan)downloadAuth(`/api/scan/${encodeURIComponent(curScan.scanId)}`, `${curScan.scanId}-${curScan.type}.json`);};
+document.getElementById('dlCsv').onclick=()=>{if(curScan)downloadAuth(`/api/scan/${encodeURIComponent(curScan.scanId)}.csv`, `${curScan.scanId}-${curScan.type}.csv`);};
 
 refreshOverview();refreshHistory();
 setInterval(()=>{if(autoOn){refreshOverview();}},5000);

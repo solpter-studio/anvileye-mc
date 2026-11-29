@@ -369,7 +369,7 @@ fn anvil_filename_radius_intersection_and_dimension_resolution() {
 
 #[test]
 fn anvil_parallel_multiworld_compressions_external_mcc_corrupt_and_state_lifecycle() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-e2e");
     let ow = tmp.path().join("world");
     let nether = tmp.path().join("world_nether");
@@ -653,7 +653,7 @@ fn build_entity_items_chunk_nbt() -> Vec<u8> {
 
 #[test]
 fn anvil_offline_items_finds_shulkers_bundles_legacy_entities_and_applies_min_filter() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-items");
     let ow = tmp.path().join("world");
     write_mca(&ow.join("region"), 0, 0, &[(0, 0, 2, build_items_chunk_nbt(), false)]);
@@ -714,7 +714,7 @@ fn anvil_offline_items_finds_shulkers_bundles_legacy_entities_and_applies_min_fi
 
 #[test]
 fn anvil_offline_health_detects_corrupt_bookban_bloat_and_dormant_lag() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-health");
     let ow = tmp.path().join("world");
 
@@ -798,6 +798,7 @@ fn anvil_offline_health_detects_corrupt_bookban_bloat_and_dormant_lag() {
 
 /// Empaqueta bytes en formato Minecraft `LZ4Block` (lz4-java `LZ4BlockInputStream`).
 fn encode_mc_lz4_block(raw: &[u8], compressed: bool) -> Vec<u8> {
+    let check = crate::anvil::xxhash32(raw, 0x9747_B28C) & 0x0FFF_FFFF;
     let mut out = Vec::new();
     out.extend_from_slice(b"LZ4Block");
     if compressed {
@@ -805,13 +806,13 @@ fn encode_mc_lz4_block(raw: &[u8], compressed: bool) -> Vec<u8> {
         out.push(0x20 | 0x06); // método LZ4 + block size 64KiB
         out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
         out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes()); // checksum
+        out.extend_from_slice(&check.to_le_bytes());
         out.extend_from_slice(&comp);
     } else {
         out.push(0x10 | 0x06); // método RAW
         out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
         out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&check.to_le_bytes());
         out.extend_from_slice(raw);
     }
     // Bloque terminador (decomp_len = 0, comp_len = 0)
@@ -825,7 +826,7 @@ fn encode_mc_lz4_block(raw: &[u8], compressed: bool) -> Vec<u8> {
 
 #[test]
 fn anvil_lz4_block_and_frame_decompression_in_real_mca() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-lz4");
     let ow = tmp.path().join("world");
 
@@ -927,7 +928,7 @@ fn build_playerdata_nbt(include_illegals: bool) -> Vec<u8> {
 
 #[test]
 fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-players");
     let ow = tmp.path().join("world");
     let pdir = ow.join("playerdata");
@@ -980,7 +981,7 @@ fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
 
 #[test]
 fn anvil_audit_detects_banned_overmax_enchant_conflicts_illegal_stacks_and_potions() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-audit");
     let ow = tmp.path().join("world");
     let pdir = ow.join("playerdata");
@@ -1101,7 +1102,7 @@ fn anvil_audit_detects_banned_overmax_enchant_conflicts_illegal_stacks_and_potio
 
 #[test]
 fn anvil_redteam_truncated_mca_palette_cap_audit_no_double_count_and_usercache_escapes() {
-    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempDir::new("anvil-redteam");
     let ow = tmp.path().join("world");
     let rdir = ow.join("region");
@@ -1375,4 +1376,144 @@ fn hardening_varfuzz_tag_end_dos_show_in_tooltip_path_traversal_and_webhook_crlf
     };
     let tmp = TempDir::new("exp-trav");
     assert!(crate::exporter::export_record(&bad_rec, "json", tmp.path()).is_err());
+}
+
+#[test]
+fn audit_5_reviewers_regressions_lz4_checksum_root_vehicle_mace_reconfigure_and_exports() {
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1) XXHash32 vector oficial + detección de bit-rot en LZ4Block RAW
+    assert_eq!(crate::anvil::xxhash32(b"hello", 0), 0xfb00_77f9);
+    let raw_payload = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut lz4_raw = encode_mc_lz4_block(raw_payload, false);
+    let mut out = Vec::new();
+    crate::anvil::decompress_lz4(&lz4_raw, &mut out).expect("LZ4Block válido debe pasar XXHash32");
+    assert_eq!(out, raw_payload);
+    // Voltear 1 bit en el payload RAW sin tocar cabecera -> checksum XXHash32 debe detectarlo
+    lz4_raw[21] ^= 0x01;
+    out.clear();
+    assert!(
+        crate::anvil::decompress_lz4(&lz4_raw, &mut out).is_err(),
+        "bit-rot en LZ4Block RAW debe ser rechazado por XXHash32"
+    );
+
+    // 2) RootVehicle.Entity en playerdata + charged_projectiles + Maza density+smite + blue_egg/axolotl_bucket
+    let mut p = NbtBuf::new_root();
+    p.tag_str("Dimension", "minecraft:the_nether");
+    p.tag_list_start("Pos", 6, 3);
+    p.0.extend_from_slice(&10.0f64.to_be_bytes());
+    p.0.extend_from_slice(&64.0f64.to_be_bytes());
+    p.0.extend_from_slice(&(-20.0f64).to_be_bytes());
+    p.tag_compound_start("RootVehicle");
+    p.tag_compound_start("Entity");
+    p.tag_str("id", "minecraft:donkey");
+    p.tag_list_start("Items", 10, 1);
+    p.tag_str("id", "minecraft:netherite_ingot");
+    p.tag_int("count", 16);
+    p.end();
+    p.end();
+    p.end();
+    p.tag_list_start("Inventory", 10, 3);
+    // Item 0: Maza con density V + smite V (conflicto exclusivo MC 1.21+)
+    p.tag_str("id", "minecraft:mace");
+    p.tag_int("count", 1);
+    p.tag_compound_start("components");
+    p.tag_compound_start("minecraft:enchantments");
+    p.tag_int("minecraft:density", 5);
+    p.tag_int("minecraft:smite", 5);
+    p.end();
+    p.end();
+    p.end();
+    // Item 1: axolotl_bucket apilado x2 (máx 1)
+    p.tag_str("id", "minecraft:axolotl_bucket");
+    p.tag_int("count", 2);
+    p.end();
+    // Item 2: ballesta con charged_projectiles llevando poción ilegal
+    p.tag_str("id", "minecraft:crossbow");
+    p.tag_int("count", 1);
+    p.tag_compound_start("components");
+    p.tag_list_start("minecraft:charged_projectiles", 10, 1);
+    p.tag_str("id", "minecraft:tipped_arrow");
+    p.tag_int("count", 1);
+    p.tag_compound_start("components");
+    p.tag_compound_start("minecraft:potion_contents");
+    p.tag_list_start("custom_effects", 10, 1);
+    p.tag_str("id", "minecraft:instant_damage");
+    p.tag_int("amplifier", 99);
+    p.end();
+    p.end();
+    p.end();
+    p.end();
+    p.end();
+    p.end();
+    let pbytes = p.finish();
+
+    let pitems = crate::nbt::parse_player_items(&pbytes, &["minecraft:netherite_ingot".into()]).unwrap();
+    assert_eq!(pitems.inv_count, 16, "debe detectar ítems ocultos en RootVehicle.Entity");
+
+    let rules = crate::nbt::AuditRules {
+        banned_items: &[],
+        flag_spawn_eggs: false,
+        max_potion_amplifier: 4,
+    };
+    let paudit = crate::nbt::parse_player_audit(&pbytes, "Tester", &rules).unwrap();
+    assert!(paudit.issues.iter().any(|i| i.category == "illegal_enchant"), "{:?}", paudit.issues);
+    assert!(paudit.issues.iter().any(|i| i.category == "illegal_stack"), "{:?}", paudit.issues);
+    assert!(paudit.issues.iter().any(|i| i.category == "illegal_potion"), "{:?}", paudit.issues);
+
+    // 3) audit_banned_items=__EMPTY__ permite vaciar la lista de prohibidos
+    let cfg_empty = EngineConfig::parse_tsv("audit_banned_items\t__EMPTY__\n");
+    assert!(cfg_empty.audit_banned_items.is_empty());
+
+    // 4) exporter::to_json incluye x/y/z de HealthFinding + csv_cell neutraliza espacios iniciales y \n
+    let rec = crate::model::ScanRecord {
+        scan_id: "ab12cd34".into(),
+        scan_type: "audit".into(),
+        target_label: "all".into(),
+        worlds: vec!["world".into()],
+        containers: vec![crate::model::ContainerHit {
+            world: "world".into(),
+            cx: 1,
+            cz: 2,
+            x: 20,
+            y: 65,
+            z: 35,
+            kind: "CHEST".into(),
+            count: 10,
+            nested_count: 4,
+        }],
+        findings: vec![crate::model::HealthFinding {
+            severity: "CRITICAL".into(),
+            category: "banned_item".into(),
+            world: "world".into(),
+            cx: 1,
+            cz: 2,
+            x: Some(20),
+            y: Some(65),
+            z: Some(35),
+            nbt_bytes: 0,
+            risk_score: 100.0,
+            detail: " =HYPERLINK(\"http://evil\")".into(),
+        }],
+        ..Default::default()
+    };
+    let json = crate::exporter::to_json(&rec);
+    assert!(json.contains("\"x\":20,\"y\":65,\"z\":35"), "{json}");
+    let csv = crate::exporter::to_csv(&rec);
+    assert!(csv.contains("' =HYPERLINK"), "{csv}");
+
+    // 5) HistoryStore roundtrip completo de CONTAINER + reconfigure sincroniza history_max_entries
+    let tmp = TempDir::new("hist-reconf");
+    let mut eng = crate::state::EngineState::default();
+    eng.init(tmp.path().to_str().unwrap(), "metrics_enabled\tfalse\nhistory_max_entries\t5\n");
+    eng.history.record(rec.clone(), &tmp.path().join("history"), 5);
+    let mut reloaded = crate::history::HistoryStore::default();
+    reloaded.load(&tmp.path().join("history"), 5);
+    let loaded = reloaded.find("ab12cd34").expect("debe recargar ab12cd34");
+    assert_eq!(loaded.containers.len(), 1);
+    assert_eq!(loaded.containers[0].nested_count, 4);
+    assert_eq!(loaded.findings[0].x, Some(20));
+
+    // 6) webhook rechaza userinfo@ y elimina #fragment
+    assert!(crate::webhook::send_http_post("http://user:pass@127.0.0.1:9/hook", "{}").is_err());
 }

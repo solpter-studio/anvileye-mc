@@ -321,7 +321,9 @@ impl EngineConfig {
                         parse_clamped_finite(val, cfg.health_score_threshold, 1.0, 1e9);
                 }
                 "audit_banned_items" => {
-                    if !val.is_empty() {
+                    if val == "__EMPTY__" {
+                        cfg.audit_banned_items.clear();
+                    } else if !val.is_empty() {
                         cfg.audit_banned_items = val
                             .split(',')
                             .map(|s| s.trim().to_ascii_lowercase())

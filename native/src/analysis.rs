@@ -34,10 +34,10 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
         ));
     }
 
-    let ent_a: i64 = a.entity_totals.values().sum();
-    let ent_b: i64 = b.entity_totals.values().sum();
-    let tile_a: i64 = a.tile_totals.values().sum();
-    let tile_b: i64 = b.tile_totals.values().sum();
+    let ent_a: i64 = a.entity_totals.values().copied().fold(0i64, i64::saturating_add);
+    let ent_b: i64 = b.entity_totals.values().copied().fold(0i64, i64::saturating_add);
+    let tile_a: i64 = a.tile_totals.values().copied().fold(0i64, i64::saturating_add);
+    let tile_b: i64 = b.tile_totals.values().copied().fold(0i64, i64::saturating_add);
 
     let mut entity_deltas = Vec::new();
     let entity_keys: BTreeSet<&String> = a
@@ -91,8 +91,16 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
                 ca.map_or(0.0, |c| c.count as f64),
                 cb.map_or(0.0, |c| c.count as f64),
             )
+        } else if a.scan_type == "entities" {
+            (
+                ca.map_or(0.0, |c| c.entities as f64),
+                cb.map_or(0.0, |c| c.entities as f64),
+            )
         } else {
-            (ca.map_or(0.0, |c| c.score), cb.map_or(0.0, |c| c.score))
+            (
+                ca.map_or(0.0, |c| finite_or_zero(c.score)),
+                cb.map_or(0.0, |c| finite_or_zero(c.score)),
+            )
         };
         let dm = finite_or_zero(mb - ma);
         let de = cb.map_or(0, |c| c.entities).saturating_sub(ca.map_or(0, |c| c.entities));
@@ -116,6 +124,7 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
             .abs()
             .partial_cmp(&x.delta.abs())
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then(y.ent_delta.unsigned_abs().cmp(&x.ent_delta.unsigned_abs()))
             .then(x.world.cmp(&y.world))
             .then(x.x.cmp(&y.x))
             .then(x.z.cmp(&y.z))
@@ -124,9 +133,9 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
     Ok(DiffReport {
         total_a: a.total,
         total_b: b.total,
-        delta_total: b.total - a.total,
-        ent_delta: ent_b - ent_a,
-        tile_delta: tile_b - tile_a,
+        delta_total: b.total.saturating_sub(a.total),
+        ent_delta: ent_b.saturating_sub(ent_a),
+        tile_delta: tile_b.saturating_sub(tile_a),
         entity_deltas,
         tile_deltas,
         chunk_deltas,
@@ -137,9 +146,9 @@ pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_ch
     let mut out = String::from("OK\n");
     out.push_str(&format!(
         "LINE\t§b[RustScan] §fDiff §e{} §7-> §e{} §7[{}] total: §f{} -> {} ({})\n",
-        a.scan_id,
-        b.scan_id,
-        a.scan_type,
+        clean_tsv(&a.scan_id),
+        clean_tsv(&b.scan_id),
+        clean_tsv(&a.scan_type),
         r.total_a,
         r.total_b,
         signed_i64(r.delta_total)
@@ -150,7 +159,7 @@ pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_ch
             .entity_deltas
             .iter()
             .take(6)
-            .map(|(k, va, vb, d)| format!("{} {} ({}->{})", k, signed_i64(*d), va, vb))
+            .map(|(k, va, vb, d)| format!("{} {} ({}->{})", clean_tsv(k), signed_i64(*d), va, vb))
             .collect();
         out.push_str(&format!(
             "LINE\t§7Entidades ({}): §f{}\n",
@@ -164,7 +173,7 @@ pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_ch
             .tile_deltas
             .iter()
             .take(6)
-            .map(|(k, va, vb, d)| format!("{} {} ({}->{})", k, signed_i64(*d), va, vb))
+            .map(|(k, va, vb, d)| format!("{} {} ({}->{})", clean_tsv(k), signed_i64(*d), va, vb))
             .collect();
         out.push_str(&format!(
             "LINE\t§7Tile entities ({}): §f{}\n",
@@ -239,14 +248,8 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
     for c in &scan.chunks {
         let value = match scan.scan_type.as_str() {
             "blocks" | "items" | "players" => c.count as f64,
-            "entities" => {
-                if c.score > 0.0 {
-                    c.score
-                } else {
-                    c.entities as f64
-                }
-            }
-            _ => c.score,
+            "entities" => c.entities as f64,
+            _ => finite_or_zero(c.score),
         };
         if value >= min_value {
             map.insert((c.world.clone(), c.x, c.z), (c, value));
@@ -268,7 +271,7 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
         let world = first.world.clone();
         let mut chunk_count = 0usize;
         let mut total_value = 0.0f64;
-        let mut peak_val = -1.0f64;
+        let mut peak_val = f64::NEG_INFINITY;
         let mut peak_x = first.x;
         let mut peak_z = first.z;
         let mut min_x = first.x;
@@ -283,11 +286,11 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
         while let Some(cur) = queue.pop_front() {
             let (c, val) = map[&cur];
             chunk_count += 1;
-            total_value += val;
-            entities += c.entities;
-            tiles += c.tiles;
-            hoppers += c.hoppers;
-            spawners += c.spawners;
+            total_value = finite_or_zero(total_value + val);
+            entities = entities.saturating_add(c.entities);
+            tiles = tiles.saturating_add(c.tiles);
+            hoppers = hoppers.saturating_add(c.hoppers);
+            spawners = spawners.saturating_add(c.spawners);
 
             if val > peak_val
                 || ((val - peak_val).abs() < 1e-9 && (c.x, c.z) < (peak_x, peak_z))
@@ -345,8 +348,8 @@ pub fn format_clusters_output(scan: &ScanRecord, clusters: &[ClusterInfo], top_c
     let mut out = String::from("OK\n");
     out.push_str(&format!(
         "LINE\t§b[RustScan] §fClusters detectados §7(id {}, {}, {} cluster(s)):\n",
-        scan.scan_id,
-        scan.scan_type,
+        clean_tsv(&scan.scan_id),
+        clean_tsv(&scan.scan_type),
         clusters.len()
     ));
 
@@ -415,7 +418,7 @@ pub fn render_heatmap(
         let val = match scan.scan_type.as_str() {
             "blocks" | "items" | "players" => c.count as f64,
             "entities" => c.entities as f64,
-            _ => c.score,
+            _ => finite_or_zero(c.score),
         };
         by_world
             .entry(c.world.clone())

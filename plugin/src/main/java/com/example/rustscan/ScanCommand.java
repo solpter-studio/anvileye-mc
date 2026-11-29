@@ -334,7 +334,9 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         if (p.includePlayers) sb.append("include_players\ttrue\n");
         var container = Bukkit.getWorldContainer();
         if (container != null) {
-            sb.append("server_dir\t").append(container.toPath().toAbsolutePath()).append('\n');
+            String sPath = container.toPath().toAbsolutePath().toString()
+                    .replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+            sb.append("server_dir\t").append(sPath).append('\n');
         }
         sb.append("auto_export\t").append(p.export).append('\n');
         for (World w : worlds) {
@@ -472,7 +474,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             String t = tok.trim();
             if (t.isEmpty()) continue;
             Material m = Material.matchMaterial(t);
-            if (m == null || !isBlockPredicate.test(m)) { sender.sendMessage("§cMaterial inválido: " + t); return null; }
+            if (m == null || m.isLegacy() || !isBlockPredicate.test(m)) { sender.sendMessage("§cMaterial inválido: " + t); return null; }
             if (!mats.contains(m)) mats.add(m);
         }
         if (mats.isEmpty()) { sender.sendMessage("§cMaterial inválido: " + raw); return null; }
@@ -581,38 +583,23 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
+        if (!sender.hasPermission("rustscan.use")) {
+            return List.of();
+        }
         if (args.length == 1) {
-            return filter(List.of("blocks", "entities", "lag", "items", "players", "health", "audit",
-                    "offline", "clusters", "heatmap", "status", "cancel", "export", "history",
-                    "diff", "watch", "metrics", "web", "reload", "help"), args[0]);
+            List<String> subs = new ArrayList<>();
+            if (sender.hasPermission("rustscan.scan")) {
+                subs.addAll(List.of("blocks", "entities", "lag", "items", "players", "health", "audit", "offline"));
+            }
+            subs.addAll(List.of("clusters", "heatmap", "status", "history", "diff", "metrics", "web", "help"));
+            if (sender.hasPermission("rustscan.cancel")) subs.add("cancel");
+            if (sender.hasPermission("rustscan.export")) subs.add("export");
+            if (sender.hasPermission("rustscan.admin")) subs.addAll(List.of("watch", "reload"));
+            return filter(subs, args[0]);
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         String last = args[args.length - 1];
 
-        if (args.length == 2) {
-            return switch (sub) {
-                case "blocks" -> commaSuggestions(materialSupplier.get(), last);
-                case "items", "players" -> commaSuggestions(itemSupplier.get(), last);
-                case "health", "audit" -> filter(List.of("all"), last);
-                case "entities" -> List.of();
-                case "offline" -> filter(List.of("audit", "blocks", "entities", "health", "items", "lag", "players"), last);
-                case "export" -> filter(List.of("json", "csv"), last);
-                case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
-                case "watch" -> filter(List.of("status", "on", "off", "now"), last);
-                default -> List.of();
-            };
-        }
-        if (args.length == 3 && sub.equals("offline")) {
-            return switch (args[1].toLowerCase(Locale.ROOT)) {
-                case "blocks" -> commaSuggestions(materialSupplier.get(), last);
-                case "items", "players" -> commaSuggestions(itemSupplier.get(), last);
-                case "entities", "lag", "health", "audit" -> filter(List.of("all"), last);
-                default -> List.of();
-            };
-        }
-        if (args.length == 3 && sub.equals("diff")) {
-            return filter(plugin.scans().historyIds(), last);
-        }
         String prev = args[args.length - 2];
         if (prev.equals("--world")) return commaSuggestions(worldNames(), last);
         if (prev.equals("--type")) return filter(entityNames(), last);
@@ -628,6 +615,34 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             if (effective.equals("health")) flags.add("--bloat-kb");
             if (effective.equals("audit")) flags.add("--no-players");
             return filter(flags, last);
+        }
+
+        if (args.length == 2) {
+            return switch (sub) {
+                case "blocks" -> sender.hasPermission("rustscan.scan") ? commaSuggestions(materialSupplier.get(), last) : List.of();
+                case "items", "players" -> sender.hasPermission("rustscan.scan") ? commaSuggestions(itemSupplier.get(), last) : List.of();
+                case "health", "audit" -> sender.hasPermission("rustscan.scan") ? filter(List.of("all"), last) : List.of();
+                case "entities" -> List.of();
+                case "offline" -> sender.hasPermission("rustscan.scan")
+                        ? filter(List.of("audit", "blocks", "entities", "health", "items", "lag", "players"), last)
+                        : List.of();
+                case "export" -> sender.hasPermission("rustscan.export") ? filter(List.of("json", "csv"), last) : List.of();
+                case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
+                case "watch" -> sender.hasPermission("rustscan.admin") ? filter(List.of("status", "on", "off", "now"), last) : List.of();
+                default -> List.of();
+            };
+        }
+        if (args.length == 3 && sub.equals("offline")) {
+            if (!sender.hasPermission("rustscan.scan")) return List.of();
+            return switch (args[1].toLowerCase(Locale.ROOT)) {
+                case "blocks" -> commaSuggestions(materialSupplier.get(), last);
+                case "items", "players" -> commaSuggestions(itemSupplier.get(), last);
+                case "entities", "lag", "health", "audit" -> filter(List.of("all"), last);
+                default -> List.of();
+            };
+        }
+        if (args.length == 3 && sub.equals("diff")) {
+            return filter(plugin.scans().historyIds(), last);
         }
         return List.of();
     }

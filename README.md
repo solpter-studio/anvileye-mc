@@ -10,8 +10,8 @@ Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamen
 como adaptador fino de Bukkit/Paper/Folia.
 
 > Estado: **v1.0.0**, **JAR universal** probado en **Paper 1.21.11 (Java 21)**,
-> **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**120 tests
-> unitarios** + integración real en las 4 versiones).
+> **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**122 tests
+> unitarios + smoke JNI real** + integración real en las 4 versiones).
 
 ## Compatibilidad verificada (`1.21.11` en adelante)
 
@@ -23,7 +23,7 @@ Un único JAR compilado en bytecode Java 21 (`api-version: '1.21'`, `folia-suppo
 | **Paper 26.1.2** (build 74) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, Zlib y LZ4 | **Verificado** |
 | **Paper 26.2** (build 135) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, Zlib y LZ4 | **Verificado** |
 | **Paper 26.3** (build 270) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, `palette` `TAG_STRING` y heterogéneo (`""`/`"id"`), DataVersion 5023 | **Verificado** |
-| **Folia 1.21.11 – 26.3+** | Java 21/25 | `GlobalRegionScheduler` + modo `--offline` 100 % en hilos Rust | **Soportado** |
+| **Folia 1.21.11 – 26.3+** | Java 21/25 | `GlobalRegionScheduler` + modo `--offline` 100 % en hilos Rust, Panel Web y `/metrics` (online/watch/`--save` deshabilitados por diseño regional) | **Soportado** |
 
 ## Qué hace
 
@@ -84,7 +84,7 @@ libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + f
   native/src/exporter.rs  -> exportación directa a JSON (incl. containers y findings) y CSV
   native/src/watch.rs     -> evaluación de umbrales, picos por diff y cooldown
   native/src/webhook.rs   -> payload JSON y cliente HTTP/1.1 POST en Rust (std::net)
-  native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 86 tests unitarios)
+  native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 87 tests unitarios)
 ```
 
 ## Compilar y probar
@@ -96,9 +96,9 @@ Requisitos: Rust, JDK 21+ y Maven.
 ./scripts/test-server.sh
 ```
 
-- `./scripts/build.sh` ejecuta **86 tests unitarios de Rust**, compila
-  `libscancore.so` en release, ejecuta **34 tests Java (JUnit 5 + Mockito)**
-  (**120 tests en total**) y empaqueta `plugin/target/RustScan-1.0.0.jar`.
+- `./scripts/build.sh` ejecuta **87 tests unitarios de Rust**, compila
+  la librería nativa en release, ejecuta **35 tests Java (JUnit 5 + Mockito +
+  smoke test JNI real)** (**122 tests en total**) y empaqueta `plugin/target/RustScan-1.0.0.jar`.
 - `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21 y valida todos los
   comandos online/offline, shulker real 1.21, `playerdata/*.dat` + `usercache.json`,
   auditoría anti-ilegales, salud de chunks, webhooks HTTP, Prometheus `/metrics`,

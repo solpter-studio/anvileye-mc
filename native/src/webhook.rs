@@ -56,16 +56,19 @@ pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
     if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err("URL de webhook contiene espacios o caracteres de control".to_string());
     }
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| "solo http:// se envía directo por TcpStream".to_string())?;
+    let no_frag = url.split('#').next().unwrap_or(url);
+    if no_frag.len() < 7 || !no_frag[..7].eq_ignore_ascii_case("http://") {
+        return Err("solo http:// se envía directo por TcpStream".to_string());
+    }
+    let rest = &no_frag[7..];
 
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
+    let (authority, path): (&str, String) = match rest.find(['/', '?']) {
+        Some(idx) if rest.as_bytes()[idx] == b'?' => (&rest[..idx], format!("/{}", &rest[idx..])),
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
     };
-    if authority.is_empty() {
-        return Err("host vacío en URL de webhook".to_string());
+    if authority.is_empty() || authority.contains('@') {
+        return Err("autoridad inválida en URL de webhook".to_string());
     }
 
     let (host, port): (&str, u16) = if let Some(after_open) = authority.strip_prefix('[') {
@@ -96,14 +99,32 @@ pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
         return Err("host vacío en URL de webhook".to_string());
     }
 
-    let addr = (host, port)
+    let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("DNS/dirección inválida ({host}:{port}): {e}"))?
-        .next()
-        .ok_or_else(|| format!("sin direcciones para {host}:{port}"))?;
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("sin direcciones para {host}:{port}"));
+    }
 
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-        .map_err(|e| format!("conexión fallida a {host}:{port}: {e}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut stream_opt = None;
+    let mut last_err = String::new();
+    for addr in addrs {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, rem.min(Duration::from_secs(2))) {
+            Ok(s) => {
+                stream_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = format!("{addr}: {e}"),
+        }
+    }
+    let mut stream = stream_opt
+        .ok_or_else(|| format!("conexión fallida a {host}:{port}: {last_err}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -124,17 +145,50 @@ pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
         .map_err(|e| format!("error escribiendo request: {e}"))?;
     let _ = stream.flush();
 
-    let mut resp = [0u8; 512];
-    let n = stream
-        .read(&mut resp)
-        .map_err(|e| format!("error leyendo respuesta: {e}"))?;
-    let head = String::from_utf8_lossy(&resp[..n]);
+    let mut resp_buf = Vec::with_capacity(256);
+    let mut chunk = [0u8; 256];
+    let read_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if resp_buf.contains(&b'\n') || resp_buf.len() >= 1024 {
+            break;
+        }
+        let rem = read_deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let _ = stream.set_read_timeout(Some(rem));
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => resp_buf.extend_from_slice(&chunk[..n]),
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("error leyendo respuesta: {e}")),
+        }
+    }
+    let head = String::from_utf8_lossy(&resp_buf);
     let status_line = head.lines().next().unwrap_or("");
+    if !status_line.starts_with("HTTP/") {
+        return Err(format!("respuesta HTTP inválida: {status_line}"));
+    }
     let code = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
+        .filter(|c| (100..=599).contains(c))
         .ok_or_else(|| format!("respuesta HTTP inválida: {status_line}"))?;
 
     Ok(code)
+}
+
+/// Formatea la línea TSV de resultado tras ejecutar `send_http_post` fuera del mutex `ENGINE`.
+pub fn format_http_delivery(url: &str, payload: &str) -> String {
+    match send_http_post(url, payload) {
+        Ok(code) if (200..300).contains(&code) => {
+            format!("INFO\tWebhook enviado (HTTP {code})\n")
+        }
+        Ok(code) => format!("WARN\tWebhook respondió HTTP {code}\n"),
+        Err(e) => format!(
+            "WARN\tWebhook falló: {}\n",
+            crate::model::clean_tsv(&e)
+        ),
+    }
 }

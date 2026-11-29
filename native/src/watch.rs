@@ -1,14 +1,15 @@
 use crate::analysis;
 use crate::metrics::MetricsRuntime;
-use crate::model::{clean_tsv, now_millis, ChunkRecord, EngineConfig, ScanRecord};
+use crate::model::{clean_tsv, ChunkRecord, EngineConfig, ScanRecord};
 use crate::webhook;
+use std::time::{Duration, Instant};
 
 /// Estado y lógica de evaluación del monitor de lag, ejecutado en Rust.
 #[derive(Default)]
 pub struct WatchEngine {
     pub enabled: bool,
     pub previous_watch: Option<ScanRecord>,
-    pub last_alert_ms: u64,
+    pub last_alert_at: Option<Instant>,
     pub runs_completed: u64,
     pub alerts_fired: u64,
 }
@@ -66,6 +67,7 @@ impl WatchEngine {
 
     /// Evalúa una ronda de watch contra umbrales + diff en Rust, actualiza
     /// métricas y dispara webhook HTTP (o entrega payload HTTPS si corresponde).
+    #[cfg(test)]
     pub fn evaluate(
         &mut self,
         result: &ScanRecord,
@@ -73,6 +75,21 @@ impl WatchEngine {
         metrics: &MetricsRuntime,
         manual: bool,
     ) -> String {
+        let (mut out, pending_http) = self.evaluate_deferred(result, cfg, metrics, manual);
+        if let Some((url, payload)) = pending_http {
+            out.push_str(&webhook::format_http_delivery(&url, &payload));
+        }
+        out
+    }
+
+    /// Evalúa una ronda de watch sin ejecutar I/O HTTP bajo el mutex global `ENGINE`.
+    pub fn evaluate_deferred(
+        &mut self,
+        result: &ScanRecord,
+        cfg: &EngineConfig,
+        metrics: &MetricsRuntime,
+        manual: bool,
+    ) -> (String, Option<(String, String)>) {
         self.runs_completed += 1;
 
         let previous = self.previous_watch.replace(result.clone());
@@ -111,27 +128,37 @@ impl WatchEngine {
             if manual {
                 let info = match hotspot {
                     None => "sin actividad".to_string(),
-                    Some(h) => format!("máx {:.1} en {} [{},{}]", h.score, h.world, h.x, h.z),
+                    Some(h) => format!(
+                        "máx {:.1} en {} [{},{}]",
+                        h.score,
+                        clean_tsv(&h.world),
+                        h.x,
+                        h.z
+                    ),
                 };
-                return format!(
-                    "OK\nLINE\t§a[RustScan] Watch OK §7({}, id {})\n",
-                    info, result.scan_id
+                return (
+                    format!(
+                        "OK\nLINE\t§a[RustScan] Watch OK §7({}, id {})\n",
+                        info,
+                        clean_tsv(&result.scan_id)
+                    ),
+                    None,
                 );
             }
-            return "OK\n".to_string();
+            return ("OK\n".to_string(), None);
         }
 
-        let now = now_millis();
         if !manual
             && cfg.watch_cooldown_seconds > 0
-            && now.saturating_sub(self.last_alert_ms)
-                < (cfg.watch_cooldown_seconds as u64).saturating_mul(1000)
+            && self
+                .last_alert_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(cfg.watch_cooldown_seconds as u64))
         {
             metrics.record_watch(result, false);
-            return "OK\n".to_string();
+            return ("OK\n".to_string(), None);
         }
 
-        self.last_alert_ms = now;
+        self.last_alert_at = Some(Instant::now());
         self.alerts_fired += 1;
         metrics.record_watch(result, true);
 
@@ -185,6 +212,7 @@ impl WatchEngine {
             None => out.push_str(&format!("ALERT\t\t0\t0\t{}\n", clean_headline)),
         }
 
+        let mut pending_http = None;
         if !cfg.watch_webhook_url.is_empty() {
             let payload = webhook::build_alert_payload(
                 alert_type,
@@ -193,22 +221,13 @@ impl WatchEngine {
                 focus.as_ref(),
                 delta_score,
             );
-            if cfg.watch_webhook_url.starts_with("http://") {
-                match webhook::send_http_post(&cfg.watch_webhook_url, &payload) {
-                    Ok(code) if (200..300).contains(&code) => {
-                        out.push_str(&format!("INFO\tWebhook enviado (HTTP {code})\n"));
-                    }
-                    Ok(code) => {
-                        out.push_str(&format!("WARN\tWebhook respondió HTTP {code}\n"));
-                    }
-                    Err(e) => {
-                        out.push_str(&format!("WARN\tWebhook falló: {}\n", clean_tsv(&e)));
-                    }
-                }
-            } else if cfg.watch_webhook_url.starts_with("https://") {
+            let url = &cfg.watch_webhook_url;
+            if url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://") {
+                pending_http = Some((url.clone(), payload));
+            } else if url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://") {
                 out.push_str(&format!(
                     "HTTPS_WEBHOOK\t{}\t{}\n",
-                    clean_tsv(&cfg.watch_webhook_url),
+                    clean_tsv(url),
                     clean_tsv(&payload)
                 ));
             } else {
@@ -216,6 +235,6 @@ impl WatchEngine {
             }
         }
 
-        out
+        (out, pending_http)
     }
 }

@@ -101,11 +101,26 @@ with socketserver.TCPServer(("127.0.0.1", port), Handler) as httpd:
     httpd.serve_forever()
 PY
 WEBHOOK_PID=$!
+SERVER_PID=""
 
 cleanup() {
+    if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        echo "stop" >&3 2>/dev/null || true
+        for _ in $(seq 1 15); do
+            kill -0 "$SERVER_PID" 2>/dev/null || break
+            sleep 1
+        done
+        kill "$SERVER_PID" 2>/dev/null || true
+    fi
+    exec 3>&- 2>/dev/null || true
+    rm -f "$SERVER/console.fifo"
     kill "$WEBHOOK_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+# Verifica que el receptor webhook arrancó correctamente en el puerto local
+sleep 0.2
+kill -0 "$WEBHOOK_PID" 2>/dev/null || { echo "Error: el receptor webhook en puerto $WEBHOOK_PORT no pudo iniciar"; exit 1; }
 
 echo "eula=true" > "$SERVER/eula.txt"
 cat > "$SERVER/server.properties" <<'EOF'
@@ -121,12 +136,15 @@ motd=RustScan demo
 EOF
 
 cd "$SERVER"
-rm -f logs/latest.log console.out
+rm -f logs/latest.log console.out web-*.json web-*.html
 rm -f console.fifo
 mkfifo console.fifo
 exec 3<>console.fifo
 
-JAVA_BIN="/usr/lib/jvm/temurin-21-jdk-amd64/bin/java"
+JAVA_BIN="${JAVA_HOME:-}/bin/java"
+if [[ ! -x "$JAVA_BIN" ]]; then
+    JAVA_BIN="/usr/lib/jvm/temurin-21-jdk-amd64/bin/java"
+fi
 if [[ ! -x "$JAVA_BIN" ]]; then
     JAVA_BIN="java"
 fi
@@ -562,7 +580,7 @@ import csv, glob, json, os, sys
 export_dir = sys.argv[1]
 json_files = sorted(glob.glob(os.path.join(export_dir, "*.json")))
 csv_files = sorted(glob.glob(os.path.join(export_dir, "*.csv")))
-assert len(json_files) >= 3, f"se esperaban >= 3 JSON (incl. --export), hay {len(json_files)}"
+assert len(json_files) >= 7, f"se esperaban >= 7 JSON (incl. --export offline), hay {len(json_files)}"
 assert len(csv_files) >= 2, f"se esperaban >= 2 CSV, hay {len(csv_files)}"
 
 required = {
@@ -572,6 +590,8 @@ required = {
     "entityTotals": dict, "tileTotals": dict, "chunks": list,
 }
 
+seen_containers = False
+seen_findings = False
 for path in json_files:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -580,9 +600,17 @@ for path in json_files:
         assert isinstance(data[key], typ), f"{path}: '{key}' tipo inválido"
     assert data["scanId"] and data["type"] in {"blocks", "entities", "lag", "items", "players", "health", "audit"}
     assert len(data["worlds"]) >= 1 and "nearest" in data
+    if data["type"] in {"items", "players"} and data.get("containers"):
+        seen_containers = True
+    if data["type"] in {"health", "audit"} and data.get("findings"):
+        seen_findings = True
+        for fnd in data["findings"]:
+            assert "x" in fnd and "y" in fnd and "z" in fnd, f"{path}: finding sin coordenadas x/y/z"
     for ch in data["chunks"]:
         for ck in ("world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"):
             assert ck in ch, f"{path}: chunk sin '{ck}'"
+assert seen_containers, "ningún JSON exportado incluyó containers"
+assert seen_findings, "ningún JSON exportado incluyó findings"
 
 for path in csv_files:
     with open(path, encoding="utf-8", newline="") as f:

@@ -5,6 +5,9 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
 
 /** Puente JNI con el motor principal de RustScan escrito en Rust. */
 public final class NativeBridge {
@@ -23,25 +26,31 @@ public final class NativeBridge {
         if (loaded) {
             return;
         }
-        String os = System.getProperty("os.name").toLowerCase();
-        String arch = System.getProperty("os.arch").toLowerCase();
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
 
-        String libName;
+        String baseName;
+        String ext;
         String resource;
         if (os.contains("linux") && (arch.equals("amd64") || arch.equals("x86_64"))) {
-            libName = "libscancore.so";
+            baseName = "libscancore";
+            ext = ".so";
             resource = "/native/linux-x86_64/libscancore.so";
         } else if (os.contains("linux") && (arch.equals("aarch64") || arch.equals("arm64"))) {
-            libName = "libscancore.so";
+            baseName = "libscancore";
+            ext = ".so";
             resource = "/native/linux-aarch64/libscancore.so";
         } else if (os.contains("windows") && (arch.equals("amd64") || arch.equals("x86_64"))) {
-            libName = "scancore.dll";
+            baseName = "scancore";
+            ext = ".dll";
             resource = "/native/windows-x86_64/scancore.dll";
         } else if (os.contains("mac") && (arch.equals("aarch64") || arch.equals("arm64"))) {
-            libName = "libscancore.dylib";
+            baseName = "libscancore";
+            ext = ".dylib";
             resource = "/native/macos-aarch64/libscancore.dylib";
         } else if (os.contains("mac")) {
-            libName = "libscancore.dylib";
+            baseName = "libscancore";
+            ext = ".dylib";
             resource = "/native/macos-x86_64/libscancore.dylib";
         } else {
             throw new IllegalStateException("Plataforma no soportada: " + os + "/" + arch);
@@ -51,15 +60,40 @@ public final class NativeBridge {
             if (in == null) {
                 throw new IllegalStateException("Librería nativa no empaquetada: " + resource);
             }
+            byte[] libBytes = in.readAllBytes();
+            String hash8 = shortSha256(libBytes);
             Path dir = nativeDir != null ? nativeDir : Path.of("plugins", "RustScan", "native");
             Files.createDirectories(dir);
-            Path target = dir.resolve(libName);
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            // Nombre versionado por hash evita AccessDeniedException en Windows cuando la DLL está cargada.
+            Path target = dir.resolve(baseName + "-" + hash8 + ext);
+            if (!Files.isRegularFile(target) || Files.size(target) != libBytes.length) {
+                Path tmp = Files.createTempFile(dir, baseName + "-", ext + ".tmp");
+                try {
+                    Files.write(tmp, libBytes);
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException moveErr) {
+                    Files.deleteIfExists(tmp);
+                    if (!Files.isRegularFile(target)) throw moveErr;
+                }
+            }
             loadedPath = target.toAbsolutePath().toString();
             System.load(loadedPath);
             loaded = true;
         } catch (IOException e) {
             throw new IllegalStateException("No se pudo extraer la librería Rust", e);
+        }
+    }
+
+    private static String shortSha256(byte[] data) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder sb = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) {
+                sb.append(String.format(Locale.ROOT, "%02x", digest[i]));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            return Integer.toHexString(data.length);
         }
     }
 
