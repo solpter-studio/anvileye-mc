@@ -27,7 +27,11 @@ impl HistoryStore {
                 self.entries.push(rec);
             }
         }
+        let before = self.entries.len();
         self.trim(dir, max_entries);
+        if self.entries.len() < before {
+            let _ = self.write_index(dir);
+        }
     }
 
     pub fn record(&mut self, record: ScanRecord, dir: &Path, max_entries: usize) {
@@ -65,6 +69,7 @@ impl HistoryStore {
             return None;
         }
         let mut prefix_match: Option<&ScanRecord> = None;
+        let mut ambiguous = false;
         for rec in self.entries.iter().rev() {
             let id = rec.scan_id.to_ascii_lowercase();
             if id == needle {
@@ -72,12 +77,17 @@ impl HistoryStore {
             }
             if id.starts_with(&needle) {
                 if prefix_match.is_some() {
-                    return None; // ambiguo
+                    ambiguous = true;
+                } else {
+                    prefix_match = Some(rec);
                 }
-                prefix_match = Some(rec);
             }
         }
-        prefix_match
+        if ambiguous {
+            None
+        } else {
+            prefix_match
+        }
     }
 
     /// Devuelve los dos escaneos más recientes del mismo tipo: (base, actual).

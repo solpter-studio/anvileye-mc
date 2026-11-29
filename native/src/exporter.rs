@@ -7,7 +7,13 @@ use std::path::{Path, PathBuf};
 pub fn export_record(record: &ScanRecord, format: &str, dir: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear directorio: {e}"))?;
 
-    let is_csv = format.eq_ignore_ascii_case("csv");
+    let is_csv = if format.eq_ignore_ascii_case("csv") {
+        true
+    } else if format.is_empty() || format.eq_ignore_ascii_case("json") {
+        false
+    } else {
+        return Err(format!("formato no soportado: {format}"));
+    };
     let ext = if is_csv { "csv" } else { "json" };
     let file = dir.join(format!("{}-{}.{}", record.scan_id, record.scan_type, ext));
     let payload = if is_csv {

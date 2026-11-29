@@ -128,8 +128,16 @@ impl MetricsRuntime {
 
     pub fn update_server(&self, tps: f64, mspt: f64) {
         if let Ok(mut d) = self.data.lock() {
-            d.tps = tps.clamp(0.0, 20.0);
-            d.mspt = mspt.max(0.0);
+            d.tps = if tps.is_finite() {
+                tps.clamp(0.0, 20.0)
+            } else {
+                20.0
+            };
+            d.mspt = if mspt.is_finite() {
+                mspt.max(0.0)
+            } else {
+                0.0
+            };
         }
     }
 
@@ -373,5 +381,7 @@ pub fn render_health(data: &Arc<Mutex<MetricsData>>) -> String {
 }
 
 fn prom_label(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }

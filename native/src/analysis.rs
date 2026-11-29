@@ -459,16 +459,18 @@ pub fn render_heatmap(
 
     let limit = max_size.clamp(3, 31);
     if max_x - min_x + 1 > limit {
+        let orig_min_x = min_x;
         let half = limit / 2;
-        min_x = (peak.0 - half).max(min_x);
+        min_x = (peak.0 - half).max(orig_min_x);
         max_x = (min_x + limit - 1).min(max_x);
-        min_x = (max_x - limit + 1).max(min_x);
+        min_x = (max_x - limit + 1).max(orig_min_x);
     }
     if max_z - min_z + 1 > limit {
+        let orig_min_z = min_z;
         let half = limit / 2;
-        min_z = (peak.1 - half).max(min_z);
+        min_z = (peak.1 - half).max(orig_min_z);
         max_z = (min_z + limit - 1).min(max_z);
-        min_z = (max_z - limit + 1).max(min_z);
+        min_z = (max_z - limit + 1).max(orig_min_z);
     }
 
     let mut out = String::from("OK\n");

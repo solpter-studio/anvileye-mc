@@ -239,6 +239,8 @@ sleep 1
 echo "Consultando endpoint Prometheus /metrics y /health en vivo..."
 curl -fsS "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$METRICS_OUT"
 curl -fsS "http://127.0.0.1:${METRICS_PORT}/health" -o "$HEALTH_OUT"
+HTTP_404="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${METRICS_PORT}/noexiste")"
+HTTP_405="$(curl -sS -X POST -o /dev/null -w '%{http_code}' "http://127.0.0.1:${METRICS_PORT}/metrics")"
 
 echo "rscan status" >&3
 sleep 1
@@ -248,6 +250,19 @@ echo "rscan export csv" >&3
 sleep 1
 echo "rscan reload" >&3
 sleep 1
+
+echo "Probando casos de error y entradas inválidas..."
+echo "rscan blocks material_inexistente 2" >&3
+echo "rscan blocks minecraft:diamond_block 2 --flag-falsa" >&3
+echo "rscan lag 2 --world mundo_fantasma" >&3
+echo "rscan lag 2 --world world --all-worlds" >&3
+echo "rscan blocks minecraft:diamond_block 2 --y malformado" >&3
+echo "rscan lag 2 --at malformado" >&3
+echo "rscan diff id_inexistente" >&3
+echo "rscan export xml" >&3
+sleep 1
+echo "rscan blocks minecraft:diamond_block 999" >&3
+sleep 3
 
 echo "Probando status/cancel con un escaneo grande..."
 echo "rscan blocks minecraft:dirt 8" >&3
@@ -333,6 +348,74 @@ grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la config
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
 test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"
+
+# Validación HTTP negativa contra el servidor Prometheus en Rust
+[[ "$HTTP_404" == "404" ]] || fail "GET /noexiste devolvió HTTP $HTTP_404 en lugar de 404"
+[[ "$HTTP_405" == "405" ]] || fail "POST /metrics devolvió HTTP $HTTP_405 en lugar de 405"
+
+# Validación de entradas inválidas y clamping
+grep -q "Material inválido: material_inexistente" <<<"$CLEAN" || fail "no se rechazó material_inexistente"
+grep -q "Radio máximo permitido: 8. Se usará 8." <<<"$CLEAN" || fail "no se aplicó clamping al radio 999"
+grep -q "Flag desconocida: --flag-falsa" <<<"$CLEAN" || fail "no se rechazó --flag-falsa"
+grep -q "Mundo no encontrado: mundo_fantasma" <<<"$CLEAN" || fail "no se rechazó mundo_fantasma"
+grep -q "Usa --world o --all-worlds, no ambos." <<<"$CLEAN" || fail "no se rechazó --world junto a --all-worlds"
+grep -q "Formato de --y inválido. Usa min:max." <<<"$CLEAN" || fail "no se rechazó --y malformado"
+grep -q "Formato de --at inválido. Usa x,z." <<<"$CLEAN" || fail "no se rechazó --at malformado"
+grep -q "Escaneo no encontrado: id_inexistente" <<<"$CLEAN" || fail "no se rechazó diff id_inexistente"
+grep -q "Formato inválido. Usa json o csv." <<<"$CLEAN" || fail "no se rechazó export xml"
+
+# Validación estructural de TODOS los .json exportados
+python3 - "$SERVER/plugins/RustScan/exports" <<'PY' || fail "uno o más JSON exportados son inválidos"
+import glob, json, os, sys
+
+export_dir = sys.argv[1]
+files = sorted(glob.glob(os.path.join(export_dir, "*.json")))
+assert len(files) >= 2, f"se esperaban >= 2 archivos JSON en {export_dir}, hay {len(files)}"
+
+required = {
+    "scanId": str,
+    "type": str,
+    "target": str,
+    "timestampMs": int,
+    "world": str,
+    "worlds": list,
+    "radius": int,
+    "chunksScanned": int,
+    "chunksSkipped": int,
+    "durationMs": int,
+    "total": int,
+    "entityTotals": dict,
+    "tileTotals": dict,
+    "chunks": list,
+}
+
+for path in files:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    for key, typ in required.items():
+        assert key in data, f"{path}: falta campo obligatorio '{key}'"
+        assert isinstance(data[key], typ), f"{path}: campo '{key}' esperado {typ.__name__}, obtuvo {type(data[key]).__name__}"
+    assert data["scanId"], f"{path}: scanId vacío"
+    assert data["type"] in {"blocks", "entities", "lag"}, f"{path}: tipo inválido {data['type']}"
+    assert len(data["worlds"]) >= 1, f"{path}: worlds vacío"
+    assert "nearest" in data, f"{path}: falta campo 'nearest'"
+    if data["nearest"] is not None:
+        for nk in ("world", "x", "y", "z"):
+            assert nk in data["nearest"], f"{path}: nearest sin '{nk}'"
+    for ch in data["chunks"]:
+        for ck in ("world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"):
+            assert ck in ch, f"{path}: chunk sin '{ck}'"
+
+print(f"JSON exportados validados ({len(files)} archivos):", [os.path.basename(p) for p in files])
+PY
+
+# Guardia de salud del servidor (sin excepciones, errores graves ni panics)
+HEALTH_ISSUES="$(grep -En "Exception|SEVERE|UnsatisfiedLinkError|panic en" <<<"$CLEAN" || true)"
+if [[ -n "$HEALTH_ISSUES" ]]; then
+    echo "Se detectaron errores graves en console.out:"
+    echo "$HEALTH_ISSUES"
+    fail "la guardia de salud del servidor detectó Exception/SEVERE/UnsatisfiedLinkError/panic en"
+fi
 
 python3 - "$WEBHOOK_LOG" <<'PY' || fail "payloads JSON de webhook inválidos"
 import json, sys

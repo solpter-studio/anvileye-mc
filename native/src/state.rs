@@ -342,8 +342,8 @@ impl EngineState {
             chunks: active.chunks.into_values().collect(),
         };
 
-        self.last_scan = Some(record.clone());
         if !cancelled {
+            self.last_scan = Some(record.clone());
             let hist_dir = self.history_dir();
             self.history
                 .record(record.clone(), &hist_dir, self.config.history_max_entries);
@@ -380,7 +380,7 @@ impl EngineState {
             ));
         }
 
-        if auto_export {
+        if !cancelled && auto_export {
             let exp_dir = self.export_dir();
             match exporter::export_record(&record, "json", &exp_dir) {
                 Ok(path) => {
