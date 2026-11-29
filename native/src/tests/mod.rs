@@ -145,7 +145,7 @@ pub(super) fn spawn_one_shot_http_server(
 
 /// Validador sintáctico JSON (RFC 8259) sin dependencias externas para asegurar
 /// que el exportador y los webhooks emitan JSON estrictamente válido.
-pub(super) fn assert_valid_json_structure(s: &str) {
+pub(super) fn validate_json_structure(s: &str) -> Result<(), String> {
     struct Parser<'a> {
         bytes: &'a [u8],
         pos: usize,
@@ -195,13 +195,30 @@ pub(super) fn assert_valid_json_structure(s: &str) {
                         if self.pos >= self.bytes.len() {
                             return Err("escape truncado".into());
                         }
-                        if self.bytes[self.pos] == b'u' {
-                            if self.pos + 4 >= self.bytes.len() {
-                                return Err("escape \\u truncado".into());
+                        match self.bytes[self.pos] {
+                            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                                self.pos += 1;
                             }
-                            self.pos += 5;
-                        } else {
-                            self.pos += 1;
+                            b'u' => {
+                                if self.pos + 4 >= self.bytes.len() {
+                                    return Err("escape \\u truncado".into());
+                                }
+                                for h in &self.bytes[self.pos + 1..self.pos + 5] {
+                                    if !h.is_ascii_hexdigit() {
+                                        return Err(format!(
+                                            "dígito hex inválido '{}' en \\uXXXX",
+                                            *h as char
+                                        ));
+                                    }
+                                }
+                                self.pos += 5;
+                            }
+                            c => {
+                                return Err(format!(
+                                    "escape inválido '\\{}' en pos {}",
+                                    c as char, self.pos
+                                ))
+                            }
                         }
                     }
                     0x00..=0x1F => {
@@ -231,6 +248,19 @@ pub(super) fn assert_valid_json_structure(s: &str) {
                 }
                 if self.pos == fstart {
                     return Err(format!("fracción inválida en pos {}", self.pos));
+                }
+            }
+            if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'e' | b'E') {
+                self.pos += 1;
+                if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'+' | b'-') {
+                    self.pos += 1;
+                }
+                let estart = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == estart {
+                    return Err(format!("exponente inválido en pos {}", self.pos));
                 }
             }
             Ok(())
@@ -307,8 +337,23 @@ pub(super) fn assert_valid_json_structure(s: &str) {
         bytes: s.as_bytes(),
         pos: 0,
     };
-    p.parse_value()
-        .unwrap_or_else(|e| panic!("JSON inválido ({e}): {s}"));
+    p.parse_value()?;
     p.skip_ws();
-    assert_eq!(p.pos, p.bytes.len(), "bytes sobrantes tras JSON: {s}");
+    if p.pos != p.bytes.len() {
+        return Err(format!("bytes sobrantes tras JSON en pos {}", p.pos));
+    }
+    Ok(())
+}
+
+pub(super) fn assert_valid_json_structure(s: &str) {
+    validate_json_structure(s).unwrap_or_else(|e| panic!("JSON inválido ({e}): {s}"));
+}
+
+#[test]
+fn json_validator_rejects_invalid_escapes_and_accepts_scientific_numbers() {
+    assert!(validate_json_structure(r#"{"a":1.5e-3,"b":"ok\u00af\n"}"#).is_ok());
+    assert!(validate_json_structure(r#"{"bad":"\q"}"#).is_err());
+    assert!(validate_json_structure(r#"{"bad":"\u00ZZ"}"#).is_err());
+    assert!(validate_json_structure(r#"{"bad":1e+}"#).is_err());
+    assert!(validate_json_structure(r#"{"chunks":[BROKEN"#).is_err());
 }

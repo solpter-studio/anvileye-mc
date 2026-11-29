@@ -110,12 +110,14 @@ fn history_lookup_exact_unique_ambiguous_missing_and_latest_pair_skipping() {
     }
 
     assert_eq!(store.find("BB220003").unwrap().scan_id, "bb220003");
+    assert_eq!(store.find("  Bb22  ").unwrap().scan_id, "bb220003");
     assert_eq!(store.find("aa11").unwrap().scan_id, "aa11");
     assert_eq!(store.find("bb22").unwrap().scan_id, "bb220003");
     assert!(store.find("aa").is_none());
     assert!(store.find("aa1100").is_none());
     assert!(store.find("zzzz").is_none());
-    assert!(store.find("   ").is_none());
+    assert!(store.find("").is_none());
+    assert!(store.find("   \t\n ").is_none());
 
     assert!(store.find_latest_pair().is_none());
 
@@ -237,26 +239,6 @@ fn history_recent_limit_zero_overflow_and_newest_first_order() {
         .map(|r| r.scan_id.as_str())
         .collect();
     assert_eq!(overflow, vec!["third003", "second02", "first001"]);
-}
-
-#[test]
-fn history_find_case_insensitive_and_blank_queries() {
-    let tmp = TempDir::new("hist-case");
-    let mut store = HistoryStore::default();
-    store.record(
-        ScanRecord {
-            scan_id: "aa11bb22".into(),
-            scan_type: "blocks".into(),
-            ..Default::default()
-        },
-        tmp.path(),
-        10,
-    );
-
-    assert_eq!(store.find("AA11BB22").unwrap().scan_id, "aa11bb22");
-    assert_eq!(store.find("  Aa11  ").unwrap().scan_id, "aa11bb22");
-    assert!(store.find("").is_none());
-    assert!(store.find("   \t\n ").is_none());
 }
 
 #[test]

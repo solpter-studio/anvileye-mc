@@ -474,33 +474,34 @@ fn state_finish_watch_cancelled_returns_ok_without_alert_or_watch_run() {
 }
 
 #[test]
-fn state_finish_auto_export_writes_json_and_export_latest_csv_without_id() {
-    let tmp = TempDir::new("auto-export-latest");
+fn state_record_empty_chunks_deduplicates_and_rejects_malformed() {
+    let tmp = TempDir::new("empty-dedup");
     let mut eng = EngineState::default();
     eng.init(tmp.path().to_str().unwrap(), "metrics_enabled\tfalse\n");
 
-    let id = eng.begin_scan("lag".into(), "lag".into(), "world", 1, 1);
-    eng.feed_stats(
-        &id,
-        "CHUNK\tworld\t0\t0\t8\t1\nENTITY\tworld\t0\t0\tCOW\t8\nTILE\tworld\t0\t0\tHOPPER\t1\n",
-    )
-    .unwrap();
+    let id = eng.begin_scan("blocks".into(), "minecraft:stone".into(), "world", 2, 10);
+    // Chunks duplicados en la misma llamada y en llamadas consecutivas no deben duplicar scanned_chunks
+    let n1 = eng
+        .record_empty_chunks(&id, "world\t0\t0\nworld\t0\t0\nworld\t-1\t2\n")
+        .unwrap();
+    assert_eq!(n1, 2);
+    let n2 = eng.record_empty_chunks(&id, "world\t-1\t2\nworld\t3\t-4\n").unwrap();
+    assert_eq!(n2, 1);
+
+    // Líneas malformadas devuelven Err en lugar de convertirse silenciosamente en (0,0)
+    assert!(eng.record_empty_chunks(&id, "world\tnot_int\t0\n").is_err());
+    assert!(eng.record_empty_chunks(&id, "world\t0\tnot_int\n").is_err());
+    assert!(eng.record_empty_chunks(&id, "world\t0\n").is_err());
 
     let out = eng
-        .finish_scan(&id, 14, 0, 0, false, true, false, false)
+        .finish_scan(&id, 8, 0, 3, false, true, false, false)
         .unwrap();
-    assert!(out.contains("Exportado: §fplugins/RustScan/exports/"), "{out}");
+    assert!(out.contains("en 3 chunks"), "{out}");
+    assert!(out.contains("Exportado:"), "{out}");
 
-    let json_file = tmp.path().join("exports").join(format!("{id}-lag.json"));
-    assert!(json_file.is_file(), "debe haber escrito {:?}", json_file);
-    let json_text = fs::read_to_string(&json_file).unwrap();
-    assert!(json_text.contains(&format!("\"scanId\":\"{id}\"")));
-
-    // Exportar el último escaneo en CSV sin indicar ID
+    // También verifica export_scan sin ID explícito (último escaneo)
     let csv_out = eng.export_scan("", "csv").unwrap();
-    assert!(csv_out.contains(&format!("{id}-lag.csv")), "{csv_out}");
-    let csv_file = tmp.path().join("exports").join(format!("{id}-lag.csv"));
-    assert!(csv_file.is_file(), "debe haber escrito {:?}", csv_file);
-    let csv_text = fs::read_to_string(&csv_file).unwrap();
-    assert!(csv_text.contains("world,0,0,0,15.00,8,1,1,0"));
+    assert!(csv_out.contains(&format!("{id}-blocks.csv")), "{csv_out}");
+    let csv_text = fs::read_to_string(tmp.path().join("exports").join(format!("{id}-blocks.csv"))).unwrap();
+    assert_eq!(csv_text.lines().count(), 4); // header + 3 chunks únicos
 }

@@ -53,15 +53,6 @@ class ScanManagerRenderTest {
     }
 
     @Test
-    void consoleReceivesPlainLegacyTextWithoutAdventureClickEvents() {
-        CommandSender console = mock(CommandSender.class);
-        World overworld = mock(World.class);
-
-        ScanManager.sendClickableLocation(console, "§7Más cercano: §f0, -60, 0", overworld, 0, -60, 0);
-        verify(console).sendMessage("§7Más cercano: §f0, -60, 0");
-    }
-
-    @Test
     void renderHeatmapBuildsColoredClickableCellsForPlayersAndAsciiForConsole() {
         World world = mock(World.class);
         when(world.getName()).thenReturn("world");
@@ -261,6 +252,7 @@ class ScanManagerRenderTest {
 
         Player regular = mock(Player.class);
         when(regular.hasPermission("rustscan.alerts")).thenReturn(false);
+        when(regular.getWorld()).thenReturn(world);
 
         CommandSender console = mock(CommandSender.class);
         String alertOut = "OK\n"

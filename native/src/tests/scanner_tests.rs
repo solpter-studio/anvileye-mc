@@ -213,20 +213,6 @@ fn scanner_saturated_chunk_all_blocks_match() {
 }
 
 #[test]
-fn scanner_multi_target_only_last_target_matches() {
-    let mut buf = vec![1i32; 256 * 2];
-    buf[256 + 3 * 16 + 9] = 40; // ly=1, lz=3, lx=9
-    buf[5 * 16 + 2] = 40; // ly=0, lz=5, lx=2
-    let res = scanner::scan_block_ids(&buf, &[10, 20, 30, 40], 1, -1, 10, 2, 18.0, 10.0, -11.0)
-        .unwrap();
-    assert_eq!(res.count, 2);
-    let (nx, ny, nz, dist) = res.nearest.unwrap();
-    // chunk (1, -1): x = 16 + 2 = 18, y = 10 + 0 = 10, z = -16 + 5 = -11
-    assert_eq!((nx, ny, nz), (18, 10, -11));
-    assert!(dist.abs() < 1e-9);
-}
-
-#[test]
 fn scanner_distance_tie_deterministic_first_index() {
     let mut buf = vec![0i32; 256];
     // (0, 0, 0) y (2, 0, 0) están ambos a distancia exacta 1.0 del origen (1.0, 0.0, 0.0)

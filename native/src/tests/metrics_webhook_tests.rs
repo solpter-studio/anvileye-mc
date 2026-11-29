@@ -232,6 +232,7 @@ fn webhook_real_http_post_204_500_headers_body_and_closed_port() {
         }),
         Some(7.0),
     );
+    assert_valid_json_structure(&payload);
     assert!(payload.contains("\"alertType\":\"lag_threshold_and_spike\""));
     assert!(payload.contains("\"deltaScore\":7.00"));
     assert!(payload.contains("\"chunkX\":2,\"chunkZ\":-3"));
@@ -379,6 +380,37 @@ fn metrics_record_watch_multi_world_and_replaces_gauges_across_rounds() {
     assert!(prom2.contains("rustscan_watch_total_entities{world=\"world\"} 4"));
     assert!(prom2.contains("rustscan_watch_max_chunk_score{world=\"world_nether\"} 55.00"));
     assert!(prom2.contains("rustscan_watch_max_chunk_score{world=\"world_the_end\"} 0.00"));
+}
+
+#[test]
+fn metrics_watch_evicts_disappeared_world_gauges() {
+    let rt = MetricsRuntime::default();
+    let r1 = ScanRecord {
+        scan_id: "ev1".into(),
+        scan_type: "lag".into(),
+        worlds: vec!["world".into(), "temp_event".into()],
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 0, z: 0, score: 10.0, entities: 10, ..Default::default() },
+            ChunkRecord { world: "temp_event".into(), x: 0, z: 0, score: 45.0, entities: 45, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    rt.record_watch(&r1, true);
+    assert!(metrics::render_prometheus(&rt.data).contains("world=\"temp_event\""));
+
+    let r2 = ScanRecord {
+        scan_id: "ev2".into(),
+        scan_type: "lag".into(),
+        worlds: vec!["world".into()],
+        chunks: vec![
+            ChunkRecord { world: "world".into(), x: 0, z: 0, score: 12.0, entities: 12, ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    rt.record_watch(&r2, false);
+    let prom = metrics::render_prometheus(&rt.data);
+    assert!(prom.contains("rustscan_watch_max_chunk_score{world=\"world\"} 12.00"));
+    assert!(!prom.contains("temp_event"), "mundo desaparecido no debe quedarse congelado:\n{prom}");
 }
 
 #[test]

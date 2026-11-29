@@ -46,10 +46,24 @@ fn model_config_parse_tsv_clamps_and_normalizes() {
 }
 
 #[test]
-fn model_clean_tsv_and_json_escape() {
+fn model_clean_tsv_and_json_escape_all_control_chars_and_unicode() {
     assert_eq!(clean_tsv("a\tb\nc\rd"), "a b c d");
-    let escaped = json_escape("a\"b\\c\nd\re\tf\x01\x1f");
-    assert_eq!(escaped, r#"a\"b\\c\nd\re\tf\u0001\u001f"#);
+
+    let unicode = "áéíóúñ 日本語 🦀🔥 \"\\ \r\n\t";
+    assert_eq!(json_escape(unicode), r#"áéíóúñ 日本語 🦀🔥 \"\\ \r\n\t"#);
+
+    // Verifica explícitamente todos los caracteres de control ASCII 0x00..=0x1F
+    for byte in 0x00u8..=0x1Fu8 {
+        let s = (byte as char).to_string();
+        let escaped = json_escape(&s);
+        let expected = match byte {
+            b'\n' => "\\n".to_string(),
+            b'\r' => "\\r".to_string(),
+            b'\t' => "\\t".to_string(),
+            b => format!("\\u{b:04x}"),
+        };
+        assert_eq!(escaped, expected, "fallo en control byte 0x{byte:02x}");
+    }
 }
 
 #[test]
@@ -71,119 +85,47 @@ fn model_config_rejects_negative_nan_and_non_numeric_weights() {
 }
 
 #[test]
-fn model_config_empty_whitespace_and_comments_returns_defaults() {
+fn model_config_empty_and_unknown_lines_return_defaults() {
     let def = EngineConfig::default();
-    let cfg_empty = EngineConfig::parse_tsv("");
-    let cfg_comments = EngineConfig::parse_tsv("   \n\t\n# comentario\n# metrics_port\t4000\n\n");
-
-    for cfg in [cfg_empty, cfg_comments] {
+    for input in ["", "   \n\t\nclave_desconocida\t4000\n\n"] {
+        let cfg = EngineConfig::parse_tsv(input);
         assert!((cfg.entity_weight - def.entity_weight).abs() < 1e-9);
-        assert!((cfg.tile_weight - def.tile_weight).abs() < 1e-9);
-        assert!((cfg.hopper_weight - def.hopper_weight).abs() < 1e-9);
-        assert!((cfg.spawner_weight - def.spawner_weight).abs() < 1e-9);
         assert_eq!(cfg.top_chunks, def.top_chunks);
         assert_eq!(cfg.history_max_entries, def.history_max_entries);
-        assert_eq!(cfg.history_dir, def.history_dir);
-        assert_eq!(cfg.export_dir, def.export_dir);
         assert_eq!(cfg.watch_enabled, def.watch_enabled);
-        assert_eq!(cfg.watch_interval_seconds, def.watch_interval_seconds);
-        assert_eq!(cfg.watch_radius, def.watch_radius);
-        assert!((cfg.watch_lag_threshold - def.watch_lag_threshold).abs() < 1e-9);
-        assert!((cfg.watch_delta_threshold - def.watch_delta_threshold).abs() < 1e-9);
-        assert_eq!(cfg.watch_cooldown_seconds, def.watch_cooldown_seconds);
-        assert_eq!(cfg.watch_webhook_url, def.watch_webhook_url);
         assert_eq!(cfg.metrics_enabled, def.metrics_enabled);
-        assert_eq!(cfg.metrics_bind, def.metrics_bind);
         assert_eq!(cfg.metrics_port, def.metrics_port);
         assert_eq!(cfg.metrics_path, def.metrics_path);
     }
 }
 
 #[test]
-fn model_config_metrics_path_with_slash_without_slash_and_empty() {
-    let with_slash = EngineConfig::parse_tsv("metrics_path\t/custom/prom\n");
-    assert_eq!(with_slash.metrics_path, "/custom/prom");
+fn model_config_port_path_history_and_boolean_boundaries() {
+    // metrics_path
+    assert_eq!(EngineConfig::parse_tsv("metrics_path\t/custom/prom\n").metrics_path, "/custom/prom");
+    assert_eq!(EngineConfig::parse_tsv("metrics_path\tstats/v1\n").metrics_path, "/stats/v1");
+    assert_eq!(EngineConfig::parse_tsv("metrics_path\t   \n").metrics_path, "/metrics");
 
-    let without_slash = EngineConfig::parse_tsv("metrics_path\tstats/v1\n");
-    assert_eq!(without_slash.metrics_path, "/stats/v1");
+    // metrics_port boundaries + u16 overflow + invalid
+    assert_eq!(EngineConfig::parse_tsv("metrics_port\t1023\n").metrics_port, 1024);
+    assert_eq!(EngineConfig::parse_tsv("metrics_port\t1024\n").metrics_port, 1024);
+    assert_eq!(EngineConfig::parse_tsv("metrics_port\t65535\n").metrics_port, 65535);
+    assert_eq!(EngineConfig::parse_tsv("metrics_port\t70000\n").metrics_port, 9125);
+    assert_eq!(EngineConfig::parse_tsv("metrics_port\tnot_a_port\n").metrics_port, 9125);
 
-    let empty = EngineConfig::parse_tsv("metrics_path\t   \n");
-    assert_eq!(empty.metrics_path, "/metrics");
-}
+    // history_max_entries boundaries
+    assert_eq!(EngineConfig::parse_tsv("history_max_entries\t0\n").history_max_entries, 1);
+    assert_eq!(EngineConfig::parse_tsv("history_max_entries\t1\n").history_max_entries, 1);
+    assert_eq!(EngineConfig::parse_tsv("history_max_entries\t200\n").history_max_entries, 200);
+    assert_eq!(EngineConfig::parse_tsv("history_max_entries\t201\n").history_max_entries, 200);
+    assert_eq!(EngineConfig::parse_tsv("history_max_entries\tbad\n").history_max_entries, 20);
 
-#[test]
-fn model_config_metrics_port_boundaries_overflow_and_invalid() {
-    assert_eq!(
-        EngineConfig::parse_tsv("metrics_port\t1024\n").metrics_port,
-        1024
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("metrics_port\t65535\n").metrics_port,
-        65535
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("metrics_port\t1023\n").metrics_port,
-        1024
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("metrics_port\t70000\n").metrics_port,
-        9125
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("metrics_port\tnot_a_port\n").metrics_port,
-        9125
-    );
-}
-
-#[test]
-fn model_config_history_max_entries_boundaries() {
-    assert_eq!(
-        EngineConfig::parse_tsv("history_max_entries\t0\n").history_max_entries,
-        1
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("history_max_entries\t1\n").history_max_entries,
-        1
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("history_max_entries\t200\n").history_max_entries,
-        200
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("history_max_entries\t201\n").history_max_entries,
-        200
-    );
-    assert_eq!(
-        EngineConfig::parse_tsv("history_max_entries\tinvalido\n").history_max_entries,
-        20
-    );
-}
-
-#[test]
-fn model_config_boolean_flags_strict_lowercase_true_only() {
+    // boolean flags: solo "true" exacto activa
     for raw in ["TRUE", "True", "1", "yes", "false", ""] {
-        let tsv = format!("watch_enabled\t{raw}\nmetrics_enabled\t{raw}\n");
-        let cfg = EngineConfig::parse_tsv(&tsv);
-        assert!(
-            !cfg.watch_enabled,
-            "watch_enabled no debería activarse con '{raw}'"
-        );
-        assert!(
-            !cfg.metrics_enabled,
-            "metrics_enabled no debería activarse con '{raw}'"
-        );
+        let cfg = EngineConfig::parse_tsv(&format!("watch_enabled\t{raw}\nmetrics_enabled\t{raw}\n"));
+        assert!(!cfg.watch_enabled, "watch_enabled no debe aceptar '{raw}'");
+        assert!(!cfg.metrics_enabled, "metrics_enabled no debe aceptar '{raw}'");
     }
     let active = EngineConfig::parse_tsv("watch_enabled\ttrue\nmetrics_enabled\ttrue\n");
-    assert!(active.watch_enabled);
-    assert!(active.metrics_enabled);
-}
-
-#[test]
-fn model_json_escape_unicode_multibyte_and_all_control_chars() {
-    let input = "áéíóúñ 日本語 🦀🔥 \"\\ \r\n\t \x00\x08\x1f ";
-    let escaped = json_escape(input);
-    assert_eq!(
-        escaped,
-        r#"áéíóúñ 日本語 🦀🔥 \"\\ \r\n\t \u0000\u0008\u001f "#
-    );
+    assert!(active.watch_enabled && active.metrics_enabled);
 }

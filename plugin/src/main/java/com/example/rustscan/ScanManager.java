@@ -6,6 +6,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -33,6 +34,7 @@ public final class ScanManager {
     private final RustScanPlugin plugin;
     private final ExecutorService worker;
     private final HttpClient tlsClient;
+    private final NativeBridge.Backend nativeApi;
     private Config config;
     private ScanSession active;
     private BukkitTask scanTask;
@@ -44,6 +46,7 @@ public final class ScanManager {
         this.plugin = plugin;
         this.config = new Config(plugin);
         this.watchEnabled = config.watchEnabled;
+        this.nativeApi = NativeBridge.DEFAULT;
         this.worker = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "RustScan-Worker");
             t.setDaemon(true);
@@ -58,6 +61,15 @@ public final class ScanManager {
 
         this.samplerTask = Bukkit.getScheduler().runTaskTimer(plugin, this::sampleServer, 1L, 20L);
         if (watchEnabled) scheduleWatch();
+    }
+
+    ScanManager(RustScanPlugin plugin, Config config, ExecutorService worker, NativeBridge.Backend nativeApi) {
+        this.plugin = plugin;
+        this.config = config;
+        this.watchEnabled = config.watchEnabled;
+        this.worker = worker;
+        this.nativeApi = nativeApi;
+        this.tlsClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     }
 
     public Config config() {
@@ -160,7 +172,7 @@ public final class ScanManager {
     }
 
     public List<String> historyIds() {
-        String raw = NativeBridge.getHistoryIds();
+        String raw = nativeApi.getHistoryIds();
         if (raw == null || raw.isBlank() || raw.startsWith("ERR")) return List.of();
         return Arrays.stream(raw.split("\n")).filter(s -> !s.isBlank()).toList();
     }
@@ -169,7 +181,7 @@ public final class ScanManager {
         this.watchEnabled = enabled;
         cancelWatchTask();
         if (enabled) scheduleWatch();
-        renderNativeOutput(sender, NativeBridge.watchSetEnabled(enabled));
+        renderNativeOutput(sender, nativeApi.watchSetEnabled(enabled));
     }
 
     public void triggerWatch(CommandSender initiator, boolean manual) {
@@ -198,7 +210,7 @@ public final class ScanManager {
         ScanSession session = new ScanSession(
                 plugin, config, receiver, worlds, ScanSession.Mode.LAG,
                 List.of(), null, config.watchRadius, null, null, null, null,
-                false, worker, true, manual);
+                false, worker, true, manual, nativeApi, Material::createBlockData);
         if (!start(session)) {
             if (manual && initiator != null) {
                 initiator.sendMessage("§c[RustScan] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");

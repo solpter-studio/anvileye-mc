@@ -173,15 +173,9 @@ impl MetricsRuntime {
                 *ents.entry(c.world.clone()).or_insert(0) += c.entities;
                 *tiles.entry(c.world.clone()).or_insert(0) += c.tiles;
             }
-            for (k, v) in max_score {
-                d.watch_max_score.insert(k, v);
-            }
-            for (k, v) in ents {
-                d.watch_entities.insert(k, v);
-            }
-            for (k, v) in tiles {
-                d.watch_tiles.insert(k, v);
-            }
+            d.watch_max_score = max_score;
+            d.watch_entities = ents;
+            d.watch_tiles = tiles;
         }
     }
 

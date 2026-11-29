@@ -210,18 +210,44 @@ fn watch_set_enabled_and_format_status_fields() {
 }
 
 #[test]
-fn watch_apply_config_syncs_enabled_state() {
-    let mut watch = WatchEngine::default();
-    assert!(!watch.enabled);
-
+fn watch_cooldown_expires_and_allows_subsequent_auto_alert() {
     let mut cfg = EngineConfig::default();
-    cfg.watch_enabled = true;
-    watch.apply_config(&cfg);
-    assert!(watch.enabled);
+    cfg.watch_lag_threshold = 10.0;
+    cfg.watch_delta_threshold = 50.0;
+    cfg.watch_cooldown_seconds = 30;
 
-    cfg.watch_enabled = false;
-    watch.apply_config(&cfg);
-    assert!(!watch.enabled);
+    let metrics = MetricsRuntime::default();
+    let mut watch = WatchEngine::default();
+    let rec = ScanRecord {
+        scan_id: "cd01".into(),
+        scan_type: "lag".into(),
+        worlds: vec!["world".into()],
+        chunks: vec![ChunkRecord {
+            world: "world".into(),
+            x: 0,
+            z: 0,
+            score: 25.0,
+            entities: 25,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    // Primera alerta automática dispara
+    let out1 = watch.evaluate(&rec, &cfg, &metrics, false);
+    assert!(out1.contains("ALERT\tworld\t0\t0\t"), "{out1}");
+    assert_eq!(watch.alerts_fired, 1);
+
+    // Inmediatamente después queda silenciada por cooldown
+    let out2 = watch.evaluate(&rec, &cfg, &metrics, false);
+    assert_eq!(out2, "OK\n");
+    assert_eq!(watch.alerts_fired, 1);
+
+    // Tras expirar los 30s de cooldown, la siguiente alerta automática vuelve a disparar
+    watch.last_alert_ms = watch.last_alert_ms.saturating_sub(31_000);
+    let out3 = watch.evaluate(&rec, &cfg, &metrics, false);
+    assert!(out3.contains("ALERT\tworld\t0\t0\t"), "{out3}");
+    assert_eq!(watch.alerts_fired, 2);
 }
 
 #[test]

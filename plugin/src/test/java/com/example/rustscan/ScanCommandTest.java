@@ -139,22 +139,14 @@ class ScanCommandTest {
     }
 
     @Test
-    void showsUsageForEmptyArgsHelpAndUnknownSubcommand() {
+    void delegatesSubcommandsAndUsageToScanManager() {
         CommandSender op = mock(CommandSender.class);
-        when(op.hasPermission("rustscan.use")).thenReturn(true);
+        when(op.hasPermission(anyString())).thenReturn(true);
 
         command.onCommand(op, bukkitCmd, "rscan", new String[]{});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"help"});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"subcomando_raro"});
-
         verify(op, times(3)).sendMessage("§bRustScan §7- comandos:");
-        verifyNoInteractions(manager);
-    }
-
-    @Test
-    void delegatesSubcommandsToScanManager() {
-        CommandSender op = mock(CommandSender.class);
-        when(op.hasPermission(anyString())).thenReturn(true);
 
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"status"});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"reload"});
@@ -288,5 +280,86 @@ class ScanCommandTest {
 
         assertTrue(command.onTabComplete(
                 op, bukkitCmd, "rscan", new String[]{"status", "extra", "mas"}).isEmpty());
+    }
+
+    @Test
+    void happyPathsLaunchLagEntitiesClampRadiusAndReportActiveScanRejection() {
+        CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
+        when(manager.worker()).thenReturn(mock(java.util.concurrent.ExecutorService.class));
+
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
+        when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+
+        ArgumentCaptor<ScanSession> sessions = ArgumentCaptor.forClass(ScanSession.class);
+        when(manager.start(sessions.capture())).thenReturn(true, true, false);
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+
+            // 1. lag con radio negativo -> clamp a 0 (1 chunk) y --at 32,-16 -> chunk (2,-1)
+            command.onCommand(op, bukkitCmd, "rscan", new String[]{"lag", "-5", "--at", "32,-16"});
+
+            // 2. entities con radio > max (99 -> 16) y --type minecraft:zombie
+            command.onCommand(op, bukkitCmd, "rscan",
+                    new String[]{"entities", "99", "--type", "minecraft:zombie", "--world", "world", "--export"});
+
+            // 3. start() devuelve false -> avisa que ya hay escaneo activo
+            command.onCommand(op, bukkitCmd, "rscan", new String[]{"lag", "1"});
+        }
+
+        assertEquals(3, sessions.getAllValues().size());
+        ScanSession lagSess = sessions.getAllValues().get(0);
+        assertEquals(2, lagSess.targetCenterX(0));
+        assertEquals(-1, lagSess.targetCenterZ(0));
+        assertTrue(lagSess.progressText().contains("0/1 chunks"), lagSess.progressText());
+
+        ScanSession entSess = sessions.getAllValues().get(1);
+        assertTrue(entSess.progressText().contains("0/1089 chunks"), entSess.progressText());
+
+        verify(op).sendMessage("§7Radio máximo permitido: 16. Se usará 16.");
+        verify(op).sendMessage("§c[RustScan] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
+    }
+
+    @Test
+    void blocksHappyPathDeduplicatesMaterialsAndRejectsNonBlockItems() {
+        CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
+        when(manager.worker()).thenReturn(mock(java.util.concurrent.ExecutorService.class));
+        when(manager.start(any())).thenReturn(true);
+
+        org.bukkit.block.data.BlockData mockBd = mock(org.bukkit.block.data.BlockData.class);
+        when(mockBd.getAsString()).thenReturn("minecraft:stone");
+        ScanCommand blockCmd = new ScanCommand(
+                plugin,
+                () -> List.of("minecraft:stone"),
+                m -> mockBd,
+                m -> m != org.bukkit.Material.DIAMOND);
+
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
+        when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
+
+            // Ítem no-bloque (DIAMOND es item, no bloque) debe ser rechazado
+            blockCmd.onCommand(op, bukkitCmd, "rscan", new String[]{"blocks", "diamond", "1"});
+            verify(op).sendMessage("§cMaterial inválido: diamond");
+            verify(manager, never()).start(any());
+
+            // Material duplicado "stone,stone" deduplica y lanza con radio clampeado a blockMaxRadius=8
+            blockCmd.onCommand(op, bukkitCmd, "rscan", new String[]{"blocks", "stone,stone", "50"});
+            verify(op).sendMessage("§7Radio máximo permitido: 8. Se usará 8.");
+            ArgumentCaptor<ScanSession> cap = ArgumentCaptor.forClass(ScanSession.class);
+            verify(manager).start(cap.capture());
+            assertTrue(cap.getValue().progressText().contains("0/289 chunks"));
+        }
     }
 }

@@ -165,27 +165,32 @@ impl EngineState {
             .get_mut(scan_id)
             .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
         let mut added = 0;
-        for line in tsv.lines() {
-            if line.is_empty() {
+        for (line_no, line) in tsv.lines().enumerate() {
+            if line.trim().is_empty() {
                 continue;
             }
             let p: Vec<&str> = line.split('\t').collect();
             if p.len() < 3 {
-                continue;
+                return Err(format!("línea {}: chunk vacío incompleto", line_no + 1));
             }
             let world = p[0].to_string();
-            let x: i32 = p[1].parse().unwrap_or(0);
-            let z: i32 = p[2].parse().unwrap_or(0);
-            scan.chunks
-                .entry((world.clone(), x, z))
-                .or_insert_with(|| ChunkRecord {
+            let x: i32 = p[1]
+                .parse()
+                .map_err(|_| format!("línea {}: x inválido", line_no + 1))?;
+            let z: i32 = p[2]
+                .parse()
+                .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
+            let key = (world.clone(), x, z);
+            if let std::collections::btree_map::Entry::Vacant(slot) = scan.chunks.entry(key) {
+                slot.insert(ChunkRecord {
                     world,
                     x,
                     z,
                     ..Default::default()
                 });
-            scan.scanned_chunks += 1;
-            added += 1;
+                scan.scanned_chunks += 1;
+                added += 1;
+            }
         }
         Ok(added)
     }

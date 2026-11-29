@@ -7,6 +7,7 @@ use std::fs;
 #[test]
 fn exporter_json_and_csv_escaping_disk_write_and_invalid_format() {
     let tmp = TempDir::new("export");
+    let nested = tmp.path().join("nivel1").join("exports");
     let rec = ScanRecord {
         scan_id: "exp001".into(),
         scan_type: "blocks".into(),
@@ -49,13 +50,10 @@ fn exporter_json_and_csv_escaping_disk_write_and_invalid_format() {
         ..Default::default()
     };
 
-    let json_path = exporter::export_record(&rec, "json", tmp.path()).unwrap();
+    // Formato vacío cae a JSON y crea subdirectorios anidados
+    let json_path = exporter::export_record(&rec, "", &nested).unwrap();
     assert_eq!(json_path.file_name().unwrap(), "exp001-blocks.json");
     let json = fs::read_to_string(&json_path).unwrap();
-    assert!(
-        json.starts_with('{') && json.ends_with('}'),
-        "JSON no cerrado: {json}"
-    );
     assert_valid_json_structure(&json);
     assert!(json.contains(r#""target":"mat\"quote\\slash\nline\ttab\u0007bell""#));
     assert!(json.contains(r#""worlds":["world,1","world\"2"]"#));
@@ -66,7 +64,8 @@ fn exporter_json_and_csv_escaping_disk_write_and_invalid_format() {
         r#""chunks":[{"world":"world,1","chunkX":0,"chunkZ":0,"count":2,"score":4.50,"entities":1,"tiles":2,"hoppers":1,"spawners":0},{"world":"world\"2","chunkX":-1,"chunkZ":3,"count":1,"score":0.00,"entities":0,"tiles":0,"hoppers":0,"spawners":0}]"#
     ));
 
-    let csv_path = exporter::export_record(&rec, "csv", tmp.path()).unwrap();
+    // CSV case-insensitive ("CSV")
+    let csv_path = exporter::export_record(&rec, "CSV", &nested).unwrap();
     assert_eq!(csv_path.file_name().unwrap(), "exp001-blocks.csv");
     let csv = fs::read_to_string(&csv_path).unwrap();
     let csv_lines: Vec<&str> = csv.lines().collect();
@@ -77,28 +76,7 @@ fn exporter_json_and_csv_escaping_disk_write_and_invalid_format() {
     assert_eq!(csv_lines[1], "\"world,1\",0,0,2,4.50,1,2,1,0");
     assert_eq!(csv_lines[2], "\"world\"\"2\",-1,3,1,0.00,0,0,0,0");
 
-    assert!(exporter::export_record(&rec, "xml", tmp.path()).is_err());
-}
-
-#[test]
-fn exporter_empty_format_defaults_to_json_and_uppercase_csv() {
-    let tmp = TempDir::new("export-fmt");
-    let rec = ScanRecord {
-        scan_id: "fmt001".into(),
-        scan_type: "lag".into(),
-        worlds: vec!["world".into()],
-        ..Default::default()
-    };
-
-    let def_path = exporter::export_record(&rec, "", tmp.path()).unwrap();
-    assert_eq!(def_path.file_name().unwrap(), "fmt001-lag.json");
-    assert_valid_json_structure(&fs::read_to_string(&def_path).unwrap());
-
-    let csv_path = exporter::export_record(&rec, "CSV", tmp.path()).unwrap();
-    assert_eq!(csv_path.file_name().unwrap(), "fmt001-lag.csv");
-    assert!(fs::read_to_string(&csv_path)
-        .unwrap()
-        .starts_with("world,chunkX,chunkZ,"));
+    assert!(exporter::export_record(&rec, "xml", &nested).is_err());
 }
 
 #[test]
@@ -154,22 +132,4 @@ fn exporter_to_csv_quotes_newlines_carriage_returns_and_quotes_rfc4180() {
         csv.contains("\"cr\r\"\"quoted\"\"\",-3,4,0,0.00,0,0,0,0\n"),
         "{csv}"
     );
-}
-
-#[test]
-fn exporter_creates_nested_missing_subdirectories() {
-    let tmp = TempDir::new("export-nested");
-    let nested = tmp.path().join("nivel1").join("nivel2").join("exports");
-    assert!(!nested.exists());
-
-    let rec = ScanRecord {
-        scan_id: "nest01".into(),
-        scan_type: "blocks".into(),
-        worlds: vec!["world".into()],
-        ..Default::default()
-    };
-    let written = exporter::export_record(&rec, "json", &nested).unwrap();
-    assert!(nested.is_dir());
-    assert!(written.is_file());
-    assert_valid_json_structure(&fs::read_to_string(written).unwrap());
 }

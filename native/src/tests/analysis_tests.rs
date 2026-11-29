@@ -566,3 +566,66 @@ fn analysis_heatmap_auto_world_selection_deterministic_tiebreak() {
         "{hm}"
     );
 }
+
+#[test]
+fn analysis_diff_multi_world_20_chunks_abs_delta_ordering_and_truncation() {
+    let mut chunks_a = Vec::new();
+    let mut chunks_b = Vec::new();
+    let worlds = ["world", "world_nether", "world_the_end"];
+    for (wi, &w) in worlds.iter().enumerate() {
+        for i in 0..7 {
+            let base = 10.0;
+            // Deltas alternos positivos y negativos de distinta magnitud
+            let delta = if (wi + i) % 2 == 0 {
+                (wi as f64 + 1.0) * 5.0 + i as f64
+            } else {
+                -((wi as f64 + 1.0) * 4.0 + i as f64)
+            };
+            chunks_a.push(ChunkRecord {
+                world: w.into(),
+                x: i as i32,
+                z: -(wi as i32),
+                score: base,
+                ..Default::default()
+            });
+            chunks_b.push(ChunkRecord {
+                world: w.into(),
+                x: i as i32,
+                z: -(wi as i32),
+                score: (base + delta).max(0.0),
+                ..Default::default()
+            });
+        }
+    }
+    let a = ScanRecord {
+        scan_id: "mw1".into(),
+        scan_type: "lag".into(),
+        chunks: chunks_a,
+        ..Default::default()
+    };
+    let b = ScanRecord {
+        scan_id: "mw2".into(),
+        scan_type: "lag".into(),
+        chunks: chunks_b,
+        ..Default::default()
+    };
+
+    let report = analysis::diff_records(&a, &b).unwrap();
+    assert_eq!(report.chunk_deltas.len(), 21);
+    for pair in report.chunk_deltas.windows(2) {
+        assert!(
+            pair[0].delta.abs() >= pair[1].delta.abs() - 1e-9,
+            "orden por |delta| violado: {:?} antes de {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    let formatted = analysis::format_diff_output(&a, &b, &report, 5);
+    let click_lines: Vec<&str> = formatted
+        .lines()
+        .filter(|l| l.starts_with("CLICK_CHUNK\t"))
+        .collect();
+    assert_eq!(click_lines.len(), 5, "debe truncar a top_chunks=5");
+    assert!(click_lines[0].contains("world_the_end\t6\t-2"), "{formatted}");
+}

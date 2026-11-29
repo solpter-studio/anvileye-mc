@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -57,6 +58,7 @@ public final class ScanSession {
     private final int radius;
     private final boolean autoExport;
     private final ExecutorService worker;
+    private final NativeBridge.Backend nativeApi;
     private final boolean isWatch;
     private final boolean manualWatch;
     private final boolean tileFastPath;
@@ -98,6 +100,30 @@ public final class ScanSession {
             ExecutorService worker,
             boolean isWatch,
             boolean manualWatch) {
+        this(plugin, config, sender, worlds, mode, materials, entityFilter, radius,
+                yMinOverride, yMaxOverride, atX, atZ, autoExport, worker, isWatch, manualWatch,
+                NativeBridge.DEFAULT, Material::createBlockData);
+    }
+
+    ScanSession(
+            RustScanPlugin plugin,
+            Config config,
+            CommandSender sender,
+            List<World> worlds,
+            Mode mode,
+            List<Material> materials,
+            EntityType entityFilter,
+            int radius,
+            Integer yMinOverride,
+            Integer yMaxOverride,
+            Integer atX,
+            Integer atZ,
+            boolean autoExport,
+            ExecutorService worker,
+            boolean isWatch,
+            boolean manualWatch,
+            NativeBridge.Backend nativeApi,
+            Function<Material, BlockData> blockDataFactory) {
         this.plugin = plugin;
         this.config = config;
         this.sender = sender;
@@ -106,6 +132,7 @@ public final class ScanSession {
         this.radius = Math.max(0, radius);
         this.autoExport = autoExport;
         this.worker = worker;
+        this.nativeApi = nativeApi;
         this.isWatch = isWatch;
         this.manualWatch = manualWatch;
 
@@ -128,9 +155,9 @@ public final class ScanSession {
             for (int i = 0; i < mats.size(); i++) {
                 Material m = mats.get(i);
                 targetOrdinals[i] = m.ordinal();
-                BlockData bd = m.createBlockData();
+                BlockData bd = blockDataFactory.apply(m);
                 targetBlockData[i] = bd;
-                if (m.isAir()) air = true;
+                if (isAirMaterial(m)) air = true;
                 if (bd.getAsString().indexOf('[') >= 0) stateless = false;
             }
             this.targetIncludesAir = air;
@@ -182,6 +209,10 @@ public final class ScanSession {
         return world.getSpawnLocation();
     }
 
+    private static boolean isAirMaterial(Material m) {
+        return m == Material.AIR || m == Material.CAVE_AIR || m == Material.VOID_AIR;
+    }
+
     private static boolean isTileMaterial(Material m) {
         String n = m.name();
         return TILE_NAMES.contains(n) || n.equals("SHULKER_BOX") || n.endsWith("_SHULKER_BOX")
@@ -197,7 +228,7 @@ public final class ScanSession {
         }
 
         String worldsCsv = String.join(",", targets.stream().map(t -> t.world.getName()).toList());
-        this.scanId = NativeBridge.beginScan(
+        this.scanId = nativeApi.beginScan(
                 mode.name().toLowerCase(Locale.ROOT), targetLabel, worldsCsv, radius, totalChunks);
 
         if (isWatch) {
@@ -325,7 +356,7 @@ public final class ScanSession {
         }
 
         if (emptyCount > 0) {
-            NativeBridge.recordEmptyChunks(scanId, emptyTsv.toString());
+            nativeApi.recordEmptyChunks(scanId, emptyTsv.toString());
             scannedChunks += emptyCount;
         }
         if (!batch.isEmpty()) {
@@ -361,14 +392,14 @@ public final class ScanSession {
                         }
                     }
                 }
-                String res = NativeBridge.feedBlockSection(
+                String res = nativeApi.feedBlockSection(
                         scanId, job.world, job.cx, job.cz, buf, targetOrdinals,
                         secMinY, secHeight, job.ox, job.oy, job.oz, false, 0L);
                 if (res == null || res.startsWith("ERR")) return res;
                 sentAny = true;
             }
             if (!cancelled) {
-                String res = NativeBridge.feedBlockSection(
+                String res = nativeApi.feedBlockSection(
                         scanId, job.world, job.cx, job.cz, new int[0], targetOrdinals,
                         0, 0, job.ox, job.oy, job.oz, true, emptySecs);
                 if (res == null || res.startsWith("ERR")) return res;
@@ -405,7 +436,7 @@ public final class ScanSession {
 
         if (count > 0) {
             String tsv = sb.toString();
-            submit(() -> NativeBridge.feedTiles(scanId, tsv), count);
+            submit(() -> nativeApi.feedTiles(scanId, tsv), count);
         }
     }
 
@@ -454,7 +485,7 @@ public final class ScanSession {
 
         if (count > 0) {
             String tsv = sb.toString();
-            submit(() -> NativeBridge.feedStats(scanId, tsv), count);
+            submit(() -> nativeApi.feedStats(scanId, tsv), count);
         }
     }
 
@@ -526,7 +557,7 @@ public final class ScanSession {
         boolean wasCancelled = cancelled;
 
         worker.execute(() -> {
-            String out = NativeBridge.finishScan(
+            String out = nativeApi.finishScan(
                     id, durationMs, skipped, palSkipped, wasCancelled, autoExport, isWatch, manualWatch);
             plugin.getServer().getScheduler().runTask(plugin,
                     () -> plugin.scans().renderNativeOutput(sender, out));

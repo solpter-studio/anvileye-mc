@@ -3,6 +3,7 @@ package com.example.rustscan;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -13,6 +14,8 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Comando /rscan y autocompletado; delega toda la lógica al motor Rust. */
@@ -20,14 +23,26 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private final RustScanPlugin plugin;
     private final Supplier<List<String>> materialSupplier;
+    private final Function<Material, BlockData> blockDataFactory;
+    private final Predicate<Material> isBlockPredicate;
 
     public ScanCommand(RustScanPlugin plugin) {
-        this(plugin, ScanCommand::materialNames);
+        this(plugin, ScanCommand::materialNames, Material::createBlockData, Material::isBlock);
     }
 
     ScanCommand(RustScanPlugin plugin, Supplier<List<String>> materialSupplier) {
+        this(plugin, materialSupplier, Material::createBlockData, Material::isBlock);
+    }
+
+    ScanCommand(
+            RustScanPlugin plugin,
+            Supplier<List<String>> materialSupplier,
+            Function<Material, BlockData> blockDataFactory,
+            Predicate<Material> isBlockPredicate) {
         this.plugin = plugin;
         this.materialSupplier = materialSupplier;
+        this.blockDataFactory = blockDataFactory;
+        this.isBlockPredicate = isBlockPredicate;
     }
 
     @Override
@@ -87,7 +102,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         if (worlds == null) return;
         launch(sender, new ScanSession(plugin, cfg, sender, worlds, ScanSession.Mode.BLOCKS,
                 mats, null, radius, p.yMin, p.yMax, p.atX, p.atZ, p.export,
-                plugin.scans().worker(), false, false));
+                plugin.scans().worker(), false, false, NativeBridge.DEFAULT, blockDataFactory));
     }
 
     private void startEntities(CommandSender sender, String[] args) {
@@ -212,13 +227,13 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         return p;
     }
 
-    private static List<Material> parseMaterials(CommandSender sender, String raw) {
+    private List<Material> parseMaterials(CommandSender sender, String raw) {
         List<Material> mats = new ArrayList<>();
         for (String tok : raw.split(",")) {
             String t = tok.trim();
             if (t.isEmpty()) continue;
             Material m = Material.matchMaterial(t);
-            if (m == null || !m.isBlock()) { sender.sendMessage("§cMaterial inválido: " + t); return null; }
+            if (m == null || !isBlockPredicate.test(m)) { sender.sendMessage("§cMaterial inválido: " + t); return null; }
             if (!mats.contains(m)) mats.add(m);
         }
         if (mats.isEmpty()) { sender.sendMessage("§cMaterial inválido: " + raw); return null; }

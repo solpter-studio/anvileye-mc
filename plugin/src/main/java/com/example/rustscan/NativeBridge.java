@@ -91,4 +91,43 @@ public final class NativeBridge {
     public static native String watchSetEnabled(boolean enabled);
     public static native String metricsStatus();
     public static native void updateServerMetrics(double tps, double mspt);
+
+    /** Interfaz interna para desacoplar las llamadas nativas en tests unitarios Java. */
+    interface Backend {
+        String beginScan(String type, String targetLabel, String worldsCsv, int radius, int totalChunks);
+        String recordEmptyChunks(String scanId, String tsv);
+        String feedBlockSection(
+                String scanId, String world, int chunkX, int chunkZ,
+                int[] blockIds, int[] targetIds, int minY, int height,
+                double originX, double originY, double originZ,
+                boolean markChunkDone, long emptySectionsSkipped);
+        String feedTiles(String scanId, String tsv);
+        String feedStats(String scanId, String tsv);
+        String finishScan(
+                String scanId, long durationMs, int skippedChunks, int paletteSkipped,
+                boolean cancelled, boolean autoExport, boolean isWatch, boolean manualWatch);
+        String getHistoryIds();
+        String watchSetEnabled(boolean enabled);
+    }
+
+    static final Backend DEFAULT = new Backend() {
+        @Override public String beginScan(String t, String l, String w, int r, int tc) {
+            return NativeBridge.beginScan(t, l, w, r, tc);
+        }
+        @Override public String recordEmptyChunks(String id, String tsv) {
+            return NativeBridge.recordEmptyChunks(id, tsv);
+        }
+        @Override public String feedBlockSection(
+                String id, String w, int cx, int cz, int[] ids, int[] targets,
+                int minY, int h, double ox, double oy, double oz, boolean done, long empty) {
+            return NativeBridge.feedBlockSection(id, w, cx, cz, ids, targets, minY, h, ox, oy, oz, done, empty);
+        }
+        @Override public String feedTiles(String id, String tsv) { return NativeBridge.feedTiles(id, tsv); }
+        @Override public String feedStats(String id, String tsv) { return NativeBridge.feedStats(id, tsv); }
+        @Override public String finishScan(String id, long d, int sk, int ps, boolean c, boolean ae, boolean w, boolean mw) {
+            return NativeBridge.finishScan(id, d, sk, ps, c, ae, w, mw);
+        }
+        @Override public String getHistoryIds() { return NativeBridge.getHistoryIds(); }
+        @Override public String watchSetEnabled(boolean enabled) { return NativeBridge.watchSetEnabled(enabled); }
+    };
 }
