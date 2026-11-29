@@ -91,6 +91,9 @@ public final class NativeBridge {
     public static native String watchSetEnabled(boolean enabled);
     public static native String metricsStatus();
     public static native void updateServerMetrics(double tps, double mspt);
+    public static native String runOfflineScan(String requestTsv);
+    public static native String offlineProgress();
+    public static native String cancelOfflineScan();
 
     /** Interfaz interna para desacoplar las llamadas nativas en tests unitarios Java. */
     interface Backend {
@@ -108,6 +111,9 @@ public final class NativeBridge {
                 boolean cancelled, boolean autoExport, boolean isWatch, boolean manualWatch);
         String getHistoryIds();
         String watchSetEnabled(boolean enabled);
+        String runOfflineScan(String requestTsv);
+        String offlineProgress();
+        String cancelOfflineScan();
     }
 
     static final Backend DEFAULT = new Backend() {
@@ -129,5 +135,8 @@ public final class NativeBridge {
         }
         @Override public String getHistoryIds() { return NativeBridge.getHistoryIds(); }
         @Override public String watchSetEnabled(boolean enabled) { return NativeBridge.watchSetEnabled(enabled); }
+        @Override public String runOfflineScan(String requestTsv) { return NativeBridge.runOfflineScan(requestTsv); }
+        @Override public String offlineProgress() { return NativeBridge.offlineProgress(); }
+        @Override public String cancelOfflineScan() { return NativeBridge.cancelOfflineScan(); }
     };
 }

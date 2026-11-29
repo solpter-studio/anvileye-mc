@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.6.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.7.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -21,7 +21,7 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.6.0.jar"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.7.0.jar"
 rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
@@ -64,6 +64,10 @@ metrics:
   path: "/metrics"
 export:
   directory: exports
+offline:
+  threads: 4
+  max-radius: 512
+  save-before-scan: false
 EOF
 
 # Servidor HTTP local para verificar envíos reales de webhook JSON.
@@ -220,7 +224,7 @@ echo "rscan watch now" >&3
 sleep 3
 
 for i in $(seq 1 5); do
-    echo "$OW summon minecraft:zombie 5 -60 5 {NoAI:1b,PersistenceRequired:1b}" >&3
+    echo "$OW summon minecraft:zombie 7 -60 5 {NoAI:1b,PersistenceRequired:1b}" >&3
 done
 echo "$OW setblock 33 -60 30 minecraft:hopper" >&3
 sleep 1
@@ -257,6 +261,20 @@ sleep 1
 echo "rscan reload" >&3
 sleep 1
 
+echo "Probando escaneos OFFLINE (.mca) directos en Rust (Overworld + Nether)..."
+echo "save-all flush" >&3
+sleep 2
+echo "rscan offline blocks minecraft:diamond_block all --world world,world_nether --export" >&3
+sleep 3
+echo "rscan offline blocks minecraft:oak_stairs 2 --y -64:-55" >&3
+sleep 2
+echo "rscan offline entities 2 --type minecraft:zombie" >&3
+sleep 2
+echo "rscan offline lag 2" >&3
+sleep 2
+echo "rscan clusters" >&3
+sleep 1
+
 echo "Probando casos de error y entradas inválidas..."
 echo "rscan blocks material_inexistente 2" >&3
 echo "rscan blocks minecraft:diamond_block 2 --flag-falsa" >&3
@@ -286,8 +304,8 @@ exec 3>&-
 echo
 echo "=== Resultado de la prueba ==="
 perl -pe 's/\e\[[0-9;]*m//g' console.out \
-    | grep -E "RustScan|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
-    | tail -n 90 || true
+    | grep -E "RustScan|Offline \(\.mca\)|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
+    | tail -n 110 || true
 
 echo
 echo "=== Prometheus /metrics (extracto) ==="
@@ -309,7 +327,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.6.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
+grep -q "Núcleo RustScan versión 0.7.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.7.0"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
@@ -355,9 +373,23 @@ grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no regi
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
-grep -q '"version":"0.6.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.6.0"
+grep -q '"version":"0.7.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.7.0"
 grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
+
+# Validaciones de escaneo offline (.mca) directo en Rust
+grep -q "Escaneo offline (.mca) blocks minecraft:diamond_block en 2 mundos (todas las regiones .mca" <<<"$CLEAN" \
+    || fail "no se anunció el escaneo offline multi-mundo de todas las regiones"
+grep -Eq "8 × minecraft:diamond_block en [0-9]{3,} chunks" <<<"$CLEAN" \
+    || fail "el escaneo offline multi-mundo no encontró los 8 diamantes en cientos de chunks .mca"
+grep -Eq "Offline \(\.mca\): [0-9]+/[0-9]+ regiones · [0-9]+ hilos? · [0-9]+ chunks/s" <<<"$CLEAN" \
+    || fail "el escaneo offline no reportó resumen de regiones/hilos/chunks por segundo"
+grep -q "2 × minecraft:oak_stairs en 25 chunks" <<<"$CLEAN" \
+    || fail "el escaneo offline no encontró los 2 oak_stairs en radio 2 (25 chunks)"
+grep -q "25 zombie · 7 tile entities · 25 chunks" <<<"$CLEAN" \
+    || fail "el escaneo offline de entidades no contó 25 zombis y 7 tile entities en radio 2"
+grep -q "1\. \[0,0\] 30\.0 (ent 30, tiles 0, hoppers 0, spawners 0)" <<<"$CLEAN" \
+    || fail "el escaneo offline lag no coincidió con score 30.0 en [0,0]"
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
 test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"

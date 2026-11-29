@@ -1,6 +1,6 @@
 [package]
 name = "scancore"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Núcleo nativo de RustScan para Paper"
 license = "MIT"
@@ -10,6 +10,7 @@ name = "scancore"
 crate-type = ["cdylib"]
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 jni = "0.21"
 
 [profile.release]

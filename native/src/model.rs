@@ -63,6 +63,7 @@ pub struct EngineConfig {
     pub metrics_bind: String,
     pub metrics_port: u16,
     pub metrics_path: String,
+    pub offline_threads: usize,
 }
 
 impl Default for EngineConfig {
@@ -87,6 +88,7 @@ impl Default for EngineConfig {
             metrics_bind: "127.0.0.1".to_string(),
             metrics_port: 9125,
             metrics_path: "/metrics".to_string(),
+            offline_threads: 4,
         }
     }
 }
@@ -157,6 +159,12 @@ impl EngineConfig {
                     } else {
                         format!("/{val}")
                     };
+                }
+                "offline_threads" => {
+                    cfg.offline_threads = val
+                        .parse::<usize>()
+                        .unwrap_or(cfg.offline_threads)
+                        .clamp(1, 32);
                 }
                 _ => {}
             }

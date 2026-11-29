@@ -35,3 +35,7 @@ metrics:
   path: "/metrics"
 export:
   directory: exports
+offline:
+  threads: 4
+  max-radius: 512
+  save-before-scan: false

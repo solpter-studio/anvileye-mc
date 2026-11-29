@@ -1,4 +1,5 @@
 use crate::analysis;
+use crate::anvil::OfflineOutcome;
 use crate::exporter;
 use crate::history::HistoryStore;
 use crate::metrics::MetricsRuntime;
@@ -123,8 +124,17 @@ impl EngineState {
     }
 
     pub fn shutdown(&mut self) {
+        crate::anvil::cancel_active();
         self.metrics.stop();
         self.active_scans.clear();
+    }
+
+    pub fn next_scan_id(&mut self) -> String {
+        self.seq = self.seq.wrapping_add(1);
+        let mixed = now_millis()
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(self.seq.wrapping_mul(1442695040888963407));
+        format!("{:08x}", (mixed >> 16) as u32)
     }
 
     pub fn begin_scan(
@@ -135,11 +145,7 @@ impl EngineState {
         radius: i32,
         total_chunks: i32,
     ) -> String {
-        self.seq = self.seq.wrapping_add(1);
-        let mixed = now_millis()
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(self.seq.wrapping_mul(1442695040888963407));
-        let scan_id = format!("{:08x}", (mixed >> 16) as u32);
+        let scan_id = self.next_scan_id();
         let worlds: Vec<String> = worlds_csv
             .split(',')
             .map(|s| s.trim().to_string())
@@ -399,6 +405,67 @@ impl EngineState {
         }
 
         Ok(out)
+    }
+
+    pub fn finish_offline(&mut self, outcome: OfflineOutcome) -> String {
+        let record = outcome.record;
+        let total_entities: i64 = record.entity_totals.values().sum();
+        let total_tiles: i64 = record.tile_totals.values().sum();
+
+        if !outcome.cancelled {
+            self.last_scan = Some(record.clone());
+            let hist_dir = self.history_dir();
+            self.history
+                .record(record.clone(), &hist_dir, self.config.history_max_entries);
+            self.metrics.record_scan(&record);
+        }
+
+        let mut out = String::from("OK\n");
+        if outcome.cancelled {
+            out.push_str(&format!(
+                "LINE\t§e[RustScan] Escaneo offline cancelado §7({}/{} regiones, {} chunks, {} ms)\n",
+                outcome.regions_done, outcome.regions_total, record.chunks_scanned, record.duration_ms
+            ));
+            return out;
+        }
+
+        match record.scan_type.as_str() {
+            "blocks" => self.format_blocks_summary(&record, &mut out),
+            "entities" => format_entities_summary(&record, total_entities, total_tiles, &mut out),
+            _ => self.format_lag_summary(&record, &mut out),
+        }
+
+        let rate = ((record.chunks_scanned as i64) * 1000) / record.duration_ms.max(1);
+        let thread_word = if outcome.threads_used == 1 { "hilo" } else { "hilos" };
+        out.push_str(&format!(
+            "LINE\t§7Offline (.mca): §f{}/{} regiones §7· {} {} · {} chunks/s\n",
+            outcome.regions_done,
+            outcome.regions_total,
+            outcome.threads_used,
+            thread_word,
+            rate
+        ));
+        if outcome.corrupt_chunks > 0 {
+            out.push_str(&format!(
+                "LINE\t§eAviso: §7{} chunks corruptos o incompatibles omitidos.\n",
+                outcome.corrupt_chunks
+            ));
+        }
+
+        if outcome.auto_export {
+            let exp_dir = self.export_dir();
+            match exporter::export_record(&record, "json", &exp_dir) {
+                Ok(path) => {
+                    let rel = self.relative_display(&path);
+                    out.push_str(&format!("LINE\t§7Exportado: §f{rel}\n"));
+                }
+                Err(e) => {
+                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {e}\n"));
+                }
+            }
+        }
+
+        out
     }
 
     fn format_blocks_summary(&self, r: &ScanRecord, out: &mut String) {

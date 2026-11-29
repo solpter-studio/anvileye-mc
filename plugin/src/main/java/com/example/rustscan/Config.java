@@ -20,6 +20,9 @@ public final class Config {
     public final int watchIntervalSeconds;
     public final int watchRadius;
     public final List<String> watchWorlds;
+    public final int offlineThreads;
+    public final int offlineMaxRadius;
+    public final boolean offlineSaveBeforeScan;
     private final String nativeTsv;
 
     public Config(JavaPlugin plugin) {
@@ -37,6 +40,9 @@ public final class Config {
         this.watchIntervalSeconds = Math.max(5, c.getInt("watch.interval-seconds", 300));
         this.watchRadius = clamp(c.getInt("watch.radius", 6), 0, maxRadius);
         this.watchWorlds = List.copyOf(c.getStringList("watch.worlds"));
+        this.offlineThreads = clamp(c.getInt("offline.threads", 4), 1, 32);
+        this.offlineMaxRadius = Math.max(0, c.getInt("offline.max-radius", 512));
+        this.offlineSaveBeforeScan = c.getBoolean("offline.save-before-scan", false);
 
         StringBuilder sb = new StringBuilder(256);
         append(sb, "entity_weight", Math.max(0.0, c.getDouble("lag.entity-weight", 1.0)));
@@ -58,6 +64,7 @@ public final class Config {
         append(sb, "metrics_bind", sanitizeString(c.getString("metrics.bind", "127.0.0.1"), "127.0.0.1"));
         append(sb, "metrics_port", clamp(c.getInt("metrics.port", 9125), 1024, 65535));
         append(sb, "metrics_path", normalizeMetricsPath(c.getString("metrics.path", "/metrics")));
+        append(sb, "offline_threads", offlineThreads);
         this.nativeTsv = sb.toString();
     }
 

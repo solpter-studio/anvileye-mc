@@ -1,0 +1,547 @@
+use super::{assert_valid_json_structure, TempDir};
+use crate::anvil::{
+    parse_region_filename, region_intersects_radius, resolve_dim_dir, run_offline_scan,
+    OfflineRequest,
+};
+use crate::model::EngineConfig;
+use crate::nbt::{parse_chunk_block_entities, parse_chunk_blocks, parse_chunk_entities};
+use crate::state::EngineState;
+use flate2::write::{GzEncoder, ZlibEncoder};
+use flate2::Compression;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+// --- Mini escritor NBT para construir chunks Anvil 1.21+ reales en tests ---
+
+struct NbtBuf(Vec<u8>);
+
+impl NbtBuf {
+    fn new_root() -> Self {
+        let mut b = Self(Vec::new());
+        b.u8(10); // TAG_COMPOUND
+        b.str("");
+        b
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn i8(&mut self, v: i8) {
+        self.0.push(v as u8);
+    }
+    fn i32(&mut self, v: i32) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        let len = s.len() as u16;
+        self.0.extend_from_slice(&len.to_be_bytes());
+        self.0.extend_from_slice(s.as_bytes());
+    }
+    fn tag_byte(&mut self, name: &str, v: i8) {
+        self.u8(1);
+        self.str(name);
+        self.i8(v);
+    }
+    fn tag_int(&mut self, name: &str, v: i32) {
+        self.u8(3);
+        self.str(name);
+        self.i32(v);
+    }
+    fn tag_str(&mut self, name: &str, v: &str) {
+        self.u8(8);
+        self.str(name);
+        self.str(v);
+    }
+    fn tag_long_array(&mut self, name: &str, vals: &[u64]) {
+        self.u8(12);
+        self.str(name);
+        self.i32(vals.len() as i32);
+        for &v in vals {
+            self.i64(v as i64);
+        }
+    }
+    fn tag_compound_start(&mut self, name: &str) {
+        self.u8(10);
+        self.str(name);
+    }
+    fn tag_list_start(&mut self, name: &str, elem_type: u8, len: i32) {
+        self.u8(9);
+        self.str(name);
+        self.u8(elem_type);
+        self.i32(len);
+    }
+    fn end(&mut self) {
+        self.u8(0);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        self.end();
+        self.0
+    }
+}
+
+fn pack_block_indices(palette_len: usize, indices: &[usize; 4096]) -> Vec<u64> {
+    let bits = if palette_len <= 16 {
+        4usize
+    } else {
+        (usize::BITS - (palette_len - 1).leading_zeros()) as usize
+    };
+    let per_long = 64 / bits;
+    let long_count = 4096usize.div_ceil(per_long);
+    let mut longs = vec![0u64; long_count];
+    for (i, &p_idx) in indices.iter().enumerate() {
+        let li = i / per_long;
+        let bo = (i % per_long) * bits;
+        longs[li] |= (p_idx as u64) << bo;
+    }
+    longs
+}
+
+/// Construye NBT de un chunk de región con secciones y block_entities.
+fn build_region_chunk_nbt(
+    cx: i32,
+    cz: i32,
+    sections: &[(i8, Vec<&str>, Option<[usize; 4096]>)],
+    block_entities: &[&str],
+    reverse_field_order: bool,
+) -> Vec<u8> {
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 4671);
+    b.tag_int("xPos", cx);
+    b.tag_int("zPos", cz);
+    b.tag_str("Status", "minecraft:full");
+
+    b.tag_list_start("sections", 10, sections.len() as i32);
+    for (sy, palette, indices_opt) in sections {
+        let write_bs = |buf: &mut NbtBuf| {
+            buf.tag_compound_start("block_states");
+            let write_data = |buf: &mut NbtBuf| {
+                if let Some(indices) = indices_opt {
+                    let longs = pack_block_indices(palette.len(), indices);
+                    buf.tag_long_array("data", &longs);
+                }
+            };
+            let write_pal = |buf: &mut NbtBuf| {
+                buf.tag_list_start("palette", 10, palette.len() as i32);
+                for name in palette {
+                    buf.tag_str("Name", name);
+                    buf.end();
+                }
+            };
+            if reverse_field_order {
+                write_data(buf);
+                write_pal(buf);
+            } else {
+                write_pal(buf);
+                write_data(buf);
+            }
+            buf.end();
+        };
+        if reverse_field_order {
+            write_bs(&mut b);
+            b.tag_byte("Y", *sy);
+        } else {
+            b.tag_byte("Y", *sy);
+            write_bs(&mut b);
+        }
+        b.end();
+    }
+
+    b.tag_list_start("block_entities", 10, block_entities.len() as i32);
+    for id in block_entities {
+        b.tag_str("id", id);
+        b.tag_int("x", cx * 16);
+        b.tag_int("y", -60);
+        b.tag_int("z", cz * 16);
+        b.end();
+    }
+
+    b.finish()
+}
+
+/// Construye NBT de un chunk de `entities/r.x.z.mca` con entidades y pasajeros opcionales.
+fn build_entities_chunk_nbt(entities: &[(&str, &[&str])]) -> Vec<u8> {
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 4671);
+    b.tag_list_start("Entities", 10, entities.len() as i32);
+    for (id, passengers) in entities {
+        b.tag_str("id", id);
+        if !passengers.is_empty() {
+            b.tag_list_start("Passengers", 10, passengers.len() as i32);
+            for pid in *passengers {
+                b.tag_str("id", pid);
+                b.end();
+            }
+        }
+        b.end();
+    }
+    b.finish()
+}
+
+fn compress_bytes(ctype: u8, raw: &[u8]) -> Vec<u8> {
+    match ctype {
+        1 => {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(raw).unwrap();
+            enc.finish().unwrap()
+        }
+        2 => {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(raw).unwrap();
+            enc.finish().unwrap()
+        }
+        3 => raw.to_vec(),
+        _ => panic!("tipo no soportado en test"),
+    }
+}
+
+/// Escribe un archivo `.mca` real en `dir/r.<rx>.<rz>.mca`.
+/// Cada entrada es `(local_cx, local_cz, ctype, raw_nbt, external_mcc)`.
+fn write_mca(
+    dir: &Path,
+    rx: i32,
+    rz: i32,
+    chunks: &[(i32, i32, u8, Vec<u8>, bool)],
+) {
+    fs::create_dir_all(dir).unwrap();
+    let mut header = vec![0u8; 8192];
+    let mut body: Vec<u8> = Vec::new();
+    let mut next_sector: u32 = 2;
+
+    for (lcx, lcz, ctype, raw, external) in chunks {
+        let slot = ((*lcx & 31) + (*lcz & 31) * 32) as usize;
+        let payload = if *ctype <= 3 {
+            compress_bytes(*ctype, raw)
+        } else {
+            raw.clone()
+        };
+
+        let mut chunk_record = Vec::new();
+        if *external {
+            let cx = rx * 32 + lcx;
+            let cz = rz * 32 + lcz;
+            fs::write(dir.join(format!("c.{cx}.{cz}.mcc")), &payload).unwrap();
+            chunk_record.extend_from_slice(&1u32.to_be_bytes());
+            chunk_record.push(*ctype | 0x80);
+        } else {
+            let declared = (payload.len() + 1) as u32;
+            chunk_record.extend_from_slice(&declared.to_be_bytes());
+            chunk_record.push(*ctype);
+            chunk_record.extend_from_slice(&payload);
+        }
+
+        let sectors = (chunk_record.len().div_ceil(4096)).max(1) as u32;
+        let padded_len = (sectors as usize) * 4096;
+        chunk_record.resize(padded_len, 0);
+
+        let loc_entry = (next_sector << 8) | (sectors & 0xff);
+        header[slot * 4..slot * 4 + 4].copy_from_slice(&loc_entry.to_be_bytes());
+        body.extend_from_slice(&chunk_record);
+        next_sector += sectors;
+    }
+
+    let mut full = header;
+    full.extend_from_slice(&body);
+    fs::write(dir.join(format!("r.{rx}.{rz}.mca")), full).unwrap();
+}
+
+#[test]
+fn nbt_blocks_5bit_palette_single_palette_negative_coords_and_reverse_order() {
+    // 1) Palette de 20 entradas -> requiere 5 bits/entrada (12 entradas por i64, no-spanning MC 1.16+)
+    let palette_20: Vec<&str> = (0..19)
+        .map(|i| match i {
+            0 => "minecraft:air",
+            _ => "minecraft:stone",
+        })
+        .chain(std::iter::once("minecraft:diamond_block"))
+        .collect();
+    let mut indices = [0usize; 4096];
+    // Colocar 2 diamantes en sección Y=-4 (world Y = -64..-49)
+    // local (2, 4, 3) -> world (-14, -60, -29) para chunk (-1, -2)
+    indices[(4 << 8) | (3 << 4) | 2] = 19;
+    // local (15, 15, 15) -> world (-1, -49, -17)
+    indices[(15 << 8) | (15 << 4) | 15] = 19;
+
+    // 2) Sección homogénea (1 entrada en palette, sin array `data`) en Y=0 (world Y = 0..15)
+    // Con y_range [-64, 2], solo cuenta Y=0,1,2 -> 3 capas * 256 = 768 bloques
+    let sections = vec![
+        (-4i8, palette_20, Some(indices)),
+        (-3i8, vec!["minecraft:air"], None), // skip por palette
+        (0i8, vec!["minecraft:diamond_block"], None),
+    ];
+
+    let nbt = build_region_chunk_nbt(-1, -2, &sections, &[], true);
+    let targets = vec!["minecraft:diamond_block".to_string()];
+    let res = parse_chunk_blocks(&nbt, &targets, -1, -2, -64, 2, -14.0, -60.0, -29.0).unwrap();
+
+    assert_eq!(res.count, 2 + 768);
+    assert!(res.matched_any_palette);
+    assert_eq!(res.empty_sections_skipped, 1);
+    let (nx, ny, nz, dist) = res.nearest.expect("nearest esperado");
+    assert_eq!((nx, ny, nz), (-14, -60, -29));
+    assert!(dist.abs() < 1e-9);
+}
+
+#[test]
+fn nbt_rejects_truncated_and_corrupt_payloads_without_panicking() {
+    let targets = vec!["minecraft:stone".to_string()];
+    assert!(parse_chunk_blocks(&[], &targets, 0, 0, -64, 64, 0.0, 0.0, 0.0).is_err());
+    assert!(parse_chunk_blocks(&[3, 0, 0], &targets, 0, 0, -64, 64, 0.0, 0.0, 0.0).is_err());
+    // Tag desconocido 99 dentro de root compound
+    assert!(parse_chunk_blocks(&[10, 0, 0, 99, 0, 1, b'a'], &targets, 0, 0, -64, 64, 0.0, 0.0, 0.0)
+        .is_err());
+    // TAG_LONG_ARRAY negativo
+    let bad_neg = vec![10, 0, 0, 12, 0, 1, b'x', 0xff, 0xff, 0xff, 0xff, 0];
+    assert!(parse_chunk_block_entities(&bad_neg).is_err());
+    assert!(parse_chunk_entities(&[10, 0, 0, 9, 0, 8, b'E', b'n', b't', b'i', b't', b'i', b'e', b's'], None).is_err());
+}
+
+#[test]
+fn nbt_tiles_normalize_mob_spawner_and_entities_count_nested_passengers() {
+    let nbt_tiles = build_region_chunk_nbt(
+        1,
+        1,
+        &[],
+        &[
+            "minecraft:mob_spawner",
+            "minecraft:hopper",
+            "minecraft:hopper",
+            "minecraft:chest",
+        ],
+        false,
+    );
+    let tiles = parse_chunk_block_entities(&nbt_tiles).unwrap();
+    assert_eq!(tiles.tiles, 4);
+    assert_eq!(tiles.spawners, 1);
+    assert_eq!(tiles.hoppers, 2);
+    assert_eq!(tiles.tile_totals.get("SPAWNER"), Some(&1));
+    assert_eq!(tiles.tile_totals.get("HOPPER"), Some(&2));
+    assert_eq!(tiles.tile_totals.get("CHEST"), Some(&1));
+
+    let nbt_ents = build_entities_chunk_nbt(&[
+        ("minecraft:chicken", &["minecraft:zombie"]),
+        ("minecraft:zombie", &[]),
+        ("minecraft:cow", &[]),
+    ]);
+    let all = parse_chunk_entities(&nbt_ents, None).unwrap();
+    assert_eq!(all.entities, 4);
+    assert_eq!(all.entity_totals.get("ZOMBIE"), Some(&2));
+    assert_eq!(all.entity_totals.get("CHICKEN"), Some(&1));
+    assert_eq!(all.entity_totals.get("COW"), Some(&1));
+
+    let only_z = parse_chunk_entities(&nbt_ents, Some("ZOMBIE")).unwrap();
+    assert_eq!(only_z.entities, 2);
+    assert_eq!(only_z.entity_totals.len(), 1);
+}
+
+#[test]
+fn anvil_filename_radius_intersection_and_dimension_resolution() {
+    assert_eq!(parse_region_filename("r.0.0.mca"), Some((0, 0)));
+    assert_eq!(parse_region_filename("r.-3.12.mca"), Some((-3, 12)));
+    assert_eq!(parse_region_filename("r.0.0.mcc"), None);
+    assert_eq!(parse_region_filename("c.0.0.mca"), None);
+    assert_eq!(parse_region_filename("r.0.0.mca.bak"), None);
+
+    // r.0.0 cubre chunks [0..31, 0..31]
+    assert!(region_intersects_radius(0, 0, 0, 0, 2));
+    assert!(region_intersects_radius(-1, -1, 0, 0, 1)); // chunk (-1,-1) está a distancia 1
+    assert!(!region_intersects_radius(1, 0, 0, 0, 31)); // r.1.0 empieza en chunk 32
+    assert!(region_intersects_radius(1, 0, 0, 0, 32));
+    assert!(region_intersects_radius(100, -100, 0, 0, -1)); // -1 = todas las regiones
+
+    let tmp = TempDir::new("dim-resolve");
+    let ow = tmp.path().join("world");
+    let nether = tmp.path().join("world_nether");
+    let end = tmp.path().join("world_the_end");
+    fs::create_dir_all(ow.join("region")).unwrap();
+    fs::create_dir_all(nether.join("DIM-1/region")).unwrap();
+    fs::create_dir_all(end.join("DIM1/region")).unwrap();
+
+    assert_eq!(resolve_dim_dir(&ow), ow);
+    assert_eq!(resolve_dim_dir(&nether), nether.join("DIM-1"));
+    assert_eq!(resolve_dim_dir(&end), end.join("DIM1"));
+}
+
+#[test]
+fn anvil_parallel_multiworld_compressions_external_mcc_corrupt_and_state_lifecycle() {
+    let tmp = TempDir::new("anvil-e2e");
+    let ow = tmp.path().join("world");
+    let nether = tmp.path().join("world_nether");
+
+    // Chunk (0,0) en Overworld (zlib): 3 diamantes + 2 hoppers + 1 spawner
+    let mut idx0 = [0usize; 4096];
+    idx0[(4 << 8) | 0] = 1; // (0, -60, 0)
+    idx0[(4 << 8) | 1] = 1; // (1, -60, 0)
+    idx0[(4 << 8) | 2] = 1; // (2, -60, 0)
+    let c0_nbt = build_region_chunk_nbt(
+        0,
+        0,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx0))],
+        &["minecraft:hopper", "minecraft:hopper", "minecraft:mob_spawner"],
+        false,
+    );
+
+    // Chunk (1,0) en Overworld (gzip): sin diamantes, 1 cofre
+    let c1_nbt = build_region_chunk_nbt(
+        1,
+        0,
+        &[(-4, vec!["minecraft:stone"], None)],
+        &["minecraft:chest"],
+        false,
+    );
+
+    // Chunk (2,0) en Overworld (sin comprimir, ctype=3): 1 diamante en (32,-60,0)
+    let mut idx2 = [0usize; 4096];
+    idx2[4 << 8] = 1;
+    let c2_nbt = build_region_chunk_nbt(
+        2,
+        0,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx2))],
+        &[],
+        false,
+    );
+
+    // Chunk (3,0) corrupto (zlib inválido) -> debe contarse en corrupt_chunks sin abortar
+    let bad_chunk = b"not-valid-zlib-bytes".to_vec();
+
+    // Chunk (0,1) externo (.mcc, ctype=2|0x80): 1 diamante
+    let mut idx_ext = [0usize; 4096];
+    idx_ext[4 << 8] = 1;
+    let c_ext_nbt = build_region_chunk_nbt(
+        0,
+        1,
+        &[(-4, vec!["minecraft:air", "minecraft:diamond_block"], Some(idx_ext))],
+        &[],
+        false,
+    );
+
+    write_mca(
+        &ow.join("region"),
+        0,
+        0,
+        &[
+            (0, 0, 2, c0_nbt, false),
+            (1, 0, 1, c1_nbt, false),
+            (2, 0, 3, c2_nbt, false),
+            (3, 0, 9, bad_chunk, false), // ctype=9 no soportado -> corrupto
+            (0, 1, 2, c_ext_nbt, true),  // archivo externo c.0.1.mcc
+        ],
+    );
+
+    // Entidades en Overworld chunk (0,0): 4 zombis + 1 vaca
+    let e0_nbt = build_entities_chunk_nbt(&[
+        ("minecraft:zombie", &[]),
+        ("minecraft:zombie", &[]),
+        ("minecraft:zombie", &[]),
+        ("minecraft:zombie", &[]),
+        ("minecraft:cow", &[]),
+    ]);
+    write_mca(&ow.join("entities"), 0, 0, &[(0, 0, 2, e0_nbt, false)]);
+
+    // Nether en DIM-1/region/r.0.0.mca: 2 diamantes
+    let mut idx_n = [0usize; 4096];
+    idx_n[(5 << 8) | 0] = 1;
+    idx_n[(5 << 8) | 1] = 1;
+    let cn_nbt = build_region_chunk_nbt(
+        0,
+        0,
+        &[(5, vec!["minecraft:netherrack", "minecraft:diamond_block"], Some(idx_n))],
+        &[],
+        false,
+    );
+    write_mca(&nether.join("DIM-1/region"), 0, 0, &[(0, 0, 2, cn_nbt, false)]);
+
+    // 1) Escaneo offline de bloques en ambos mundos (todas las regiones)
+    let mut cfg = EngineConfig::default();
+    cfg.offline_threads = 2;
+    let req_blocks = OfflineRequest::parse_tsv(&format!(
+        "mode\tblocks\n\
+         targets\tdiamond_block\n\
+         radius\t-1\n\
+         origin\t0\t-60\t0\n\
+         y_range\t-64\t128\n\
+         auto_export\ttrue\n\
+         world\tworld\t{}\n\
+         world\tworld_nether\t{}\n",
+        ow.display(),
+        nether.display()
+    ))
+    .unwrap();
+
+    let out_blocks = run_offline_scan(&req_blocks, &cfg, "off00001".to_string()).unwrap();
+    assert!(!out_blocks.cancelled);
+    assert_eq!(out_blocks.regions_total, 2);
+    assert_eq!(out_blocks.regions_done, 2);
+    assert_eq!(out_blocks.corrupt_chunks, 1);
+    assert_eq!(out_blocks.record.chunks_scanned, 5); // 4 válidos OW + 1 Nether
+    assert_eq!(out_blocks.record.total, 7); // 3 + 1 + 1 (OW) + 2 (Nether)
+    assert_eq!(out_blocks.record.palette_skipped, 1); // chunk (1,0) stone-only
+    let nearest = out_blocks.record.nearest.as_ref().unwrap();
+    assert_eq!((nearest.world.as_str(), nearest.x, nearest.y, nearest.z), ("world", 0, -60, 0));
+
+    // Integrar con EngineState: historial + auto_export + salida con metadata offline
+    let data_dir = tmp.path().join("plugin_data");
+    let mut eng = EngineState::default();
+    eng.init(data_dir.to_str().unwrap(), "offline_threads\t2\n");
+    let rendered = eng.finish_offline(out_blocks);
+    assert!(
+        rendered.contains("7 × §eminecraft:diamond_block §fen 5 chunks"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Offline (.mca): §f2/2 regiones"), "{rendered}");
+    assert!(rendered.contains("1 chunks corruptos"), "{rendered}");
+    assert!(rendered.contains("Exportado:"), "{rendered}");
+    assert!(eng.history.find("off00001").is_some());
+
+    // Verificar JSON auto-exportado
+    let exp_json = fs::read_to_string(data_dir.join("exports/off00001-blocks.json")).unwrap();
+    assert_valid_json_structure(&exp_json);
+
+    // 2) Escaneo offline de lag (radio 0 -> solo chunk (0,0) de Overworld)
+    let req_lag = OfflineRequest::parse_tsv(&format!(
+        "mode\tlag\n\
+         radius\t0\n\
+         center\t0\t0\n\
+         world\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out_lag = run_offline_scan(&req_lag, &cfg, "off00002".to_string()).unwrap();
+    assert_eq!(out_lag.record.chunks_scanned, 1);
+    assert_eq!(out_lag.corrupt_chunks, 0); // chunk (3,0) quedó fuera del radio 0
+    assert_eq!(out_lag.record.entity_totals.get("ZOMBIE"), Some(&4));
+    assert_eq!(out_lag.record.entity_totals.get("COW"), Some(&1));
+    assert_eq!(out_lag.record.tile_totals.get("HOPPER"), Some(&2));
+    assert_eq!(out_lag.record.tile_totals.get("SPAWNER"), Some(&1));
+    // Score: 5*1.0 (ent) + 3*2.0 (tiles) + 2*5.0 (hoppers) + 1*3.0 (spawner) = 24.0
+    assert!((out_lag.record.chunks[0].score - 24.0).abs() < 1e-9);
+
+    // 3) Escaneo offline de entidades con filtro --type + aislamiento al cancelar
+    let req_ent = OfflineRequest::parse_tsv(&format!(
+        "mode\tentities\n\
+         entity_filter\tminecraft:zombie\n\
+         radius\t1\n\
+         center\t0\t0\n\
+         world\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out_ent = run_offline_scan(&req_ent, &cfg, "off00003".to_string()).unwrap();
+    assert_eq!(out_ent.record.total, 4);
+    assert_eq!(out_ent.record.entity_totals.get("ZOMBIE"), Some(&4));
+    assert_eq!(out_ent.record.entity_totals.get("COW"), None);
+    assert_eq!(out_ent.record.tile_totals.get("CHEST"), Some(&1));
+
+    let mut cancelled_out = out_ent;
+    cancelled_out.cancelled = true;
+    let cancel_msg = eng.finish_offline(cancelled_out);
+    assert!(cancel_msg.contains("Escaneo offline cancelado"), "{cancel_msg}");
+    assert!(eng.history.find("off00003").is_none(), "cancelado no entra a historial");
+
+    // 4) OfflineRequest inválido
+    assert!(OfflineRequest::parse_tsv("mode\tinvalid\nworld\tworld\t/tmp\n").is_err());
+    assert!(OfflineRequest::parse_tsv("mode\tblocks\nworld\tworld\t/tmp\n").is_err());
+    assert!(OfflineRequest::parse_tsv("mode\tlag\n").is_err());
+}

@@ -1,14 +1,14 @@
 name: RustScan
-version: '0.6.0'
+version: '0.7.0'
 main: com.example.rustscan.RustScanPlugin
 api-version: '1.21'
-description: Escaneo de regiones para Paper con nucleo Rust
+description: Escaneo de regiones online y offline (.mca) para Paper con nucleo Rust
 author: OpenCode
 
 commands:
   rscan:
-    description: Escanea bloques, entidades, lag, clusters, heatmap, diffs, watch y metricas
-    usage: /rscan <blocks|entities|lag|clusters|heatmap|history|diff|watch|metrics|status|cancel|export|reload>
+    description: Escanea bloques, entidades, lag, regiones .mca offline, clusters, heatmap, diffs, watch y metricas
+    usage: /rscan <blocks|entities|lag|offline|clusters|heatmap|history|diff|watch|metrics|status|cancel|export|reload>
     aliases: [rustscan, rs]
 
 permissions:

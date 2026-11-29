@@ -118,4 +118,62 @@ class ScanManagerTest {
                     "§c[RustScan] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");
         }
     }
+
+    @Test
+    void startOfflineSavesWorldsBlocksConcurrentScansReportsProgressCancelsAndRendersResult() {
+        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        when(plugin.getConfig()).thenReturn(new YamlConfiguration());
+        when(plugin.getLogger()).thenReturn(mock(Logger.class));
+        Config cfg = new Config(plugin);
+
+        List<Runnable> pendingWork = new java.util.ArrayList<>();
+        ExecutorService worker = mock(ExecutorService.class);
+        doAnswer(inv -> {
+            pendingWork.add(inv.getArgument(0));
+            return null;
+        }).when(worker).execute(any(Runnable.class));
+
+        NativeBridge.Backend api = mock(NativeBridge.Backend.class);
+        when(api.offlineProgress()).thenReturn("Escaneando offline blocks: 2/4 regiones (50%) · 120 chunks · 0.2s");
+        when(api.runOfflineScan(anyString())).thenReturn("OK\nLINE\t§a[RustScan] Resultado offline OK\n");
+        when(api.cancelOfflineScan()).thenReturn("OK\t1");
+
+        ScanManager manager = new ScanManager(plugin, cfg, worker, api);
+        CommandSender sender = mock(CommandSender.class);
+        World w1 = mockWorld("world");
+
+        BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        doAnswer(inv -> {
+            inv.getArgument(1, Runnable.class).run();
+            return mock(BukkitTask.class);
+        }).when(scheduler).runTask(eq(plugin), any(Runnable.class));
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+
+            assertTrue(manager.startOffline(sender, "mode\tlag\n", List.of(w1), "§bInicio offline"));
+            verify(w1).save();
+            verify(sender).sendMessage("§bInicio offline");
+
+            // Mientras el escaneo offline está activo, bloquea otros escaneos
+            assertFalse(manager.start(mock(ScanSession.class)));
+            assertFalse(manager.startOffline(sender, "mode\tlag\n", List.of(), "otra"));
+
+            // status() y cancel() delegan al backend offline
+            manager.status(sender);
+            verify(sender).sendMessage("§b[RustScan] §fEscaneando offline blocks: 2/4 regiones (50%) · 120 chunks · 0.2s");
+
+            manager.cancel(sender);
+            verify(api).cancelOfflineScan();
+            verify(sender).sendMessage("§e[RustScan] Cancelando el escaneo offline...");
+
+            // Ejecutar el worker completa el escaneo, libera offlineActive y renderiza la respuesta
+            assertEquals(1, pendingWork.size());
+            pendingWork.get(0).run();
+            verify(sender).sendMessage("§a[RustScan] Resultado offline OK");
+
+            // Ya liberado: permite un nuevo escaneo offline
+            assertTrue(manager.startOffline(sender, "mode\tlag\n", List.of(), "§bSegundo offline"));
+        }
+    }
 }

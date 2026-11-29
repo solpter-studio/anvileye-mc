@@ -57,9 +57,10 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         }
 
         switch (args[0].toLowerCase(Locale.ROOT)) {
-            case "blocks" -> { if (require(sender, "rustscan.scan")) startBlocks(sender, args); }
-            case "entities" -> { if (require(sender, "rustscan.scan")) startEntities(sender, args); }
-            case "lag" -> { if (require(sender, "rustscan.scan")) startLag(sender, args); }
+            case "blocks" -> { if (require(sender, "rustscan.scan")) startBlocks(sender, args, 1, false); }
+            case "entities" -> { if (require(sender, "rustscan.scan")) startEntities(sender, args, 1, false); }
+            case "lag" -> { if (require(sender, "rustscan.scan")) startLag(sender, args, 1, false); }
+            case "offline" -> { if (require(sender, "rustscan.scan")) startOfflineShortcut(sender, args); }
             case "status" -> plugin.scans().status(sender);
             case "cancel" -> { if (require(sender, "rustscan.cancel")) plugin.scans().cancel(sender); }
             case "export" -> { if (require(sender, "rustscan.export")) export(sender, args); }
@@ -86,8 +87,21 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
-    private void startBlocks(CommandSender sender, String[] args) {
-        Parsed p = parse(args, 1);
+    private void startOfflineShortcut(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+            return;
+        }
+        switch (args[1].toLowerCase(Locale.ROOT)) {
+            case "blocks" -> startBlocks(sender, args, 2, true);
+            case "entities" -> startEntities(sender, args, 2, true);
+            case "lag" -> startLag(sender, args, 2, true);
+            default -> sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+        }
+    }
+
+    private void startBlocks(CommandSender sender, String[] args, int parseStart, boolean forceOffline) {
+        Parsed p = parse(args, parseStart);
         if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
         if (p.pos.isEmpty()) {
             sender.sendMessage("§cUso: /rscan blocks <material[,material]> [radio] [--y min:max] [--at x,z] [--world <w>|--all-worlds] [--export]");
@@ -96,26 +110,40 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         List<Material> mats = parseMaterials(sender, p.pos.get(0));
         if (mats == null) return;
         Config cfg = plugin.scans().config();
-        int radius = parseRadius(sender, p.pos.size() > 1 ? p.pos.get(1) : null, cfg.defaultRadius, cfg.blockMaxRadius);
-        if (radius < 0) return;
         List<World> worlds = resolveWorlds(sender, p);
         if (worlds == null) return;
+        if (forceOffline || p.offline) {
+            int radius = parseOfflineRadius(sender, p.pos.size() > 1 ? p.pos.get(1) : null, cfg.offlineMaxRadius);
+            if (radius < -1) return;
+            launchOffline(sender, cfg, "blocks", mats, null, worlds, radius, p);
+            return;
+        }
+        int radius = parseRadius(sender, p.pos.size() > 1 ? p.pos.get(1) : null, cfg.defaultRadius, cfg.blockMaxRadius);
+        if (radius < 0) return;
         launch(sender, new ScanSession(plugin, cfg, sender, worlds, ScanSession.Mode.BLOCKS,
                 mats, null, radius, p.yMin, p.yMax, p.atX, p.atZ, p.export,
                 plugin.scans().worker(), false, false, NativeBridge.DEFAULT, blockDataFactory));
     }
 
-    private void startEntities(CommandSender sender, String[] args) {
-        Parsed p = parse(args, 1);
+    private void startEntities(CommandSender sender, String[] args, int parseStart, boolean forceOffline) {
+        Parsed p = parse(args, parseStart);
         if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
         Config cfg = plugin.scans().config();
-        int radius = parseRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.defaultRadius, cfg.maxRadius);
-        if (radius < 0) return;
         EntityType filter = null;
         if (p.entityType != null) {
             filter = parseEntityType(p.entityType);
             if (filter == null) { sender.sendMessage("§cEntidad inválida: " + p.entityType); return; }
         }
+        if (forceOffline || p.offline) {
+            int radius = parseOfflineRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.offlineMaxRadius);
+            if (radius < -1) return;
+            List<World> worlds = resolveWorlds(sender, p);
+            if (worlds == null) return;
+            launchOffline(sender, cfg, "entities", List.of(), filter, worlds, radius, p);
+            return;
+        }
+        int radius = parseRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.defaultRadius, cfg.maxRadius);
+        if (radius < 0) return;
         List<World> worlds = resolveWorlds(sender, p);
         if (worlds == null) return;
         launch(sender, new ScanSession(plugin, cfg, sender, worlds, ScanSession.Mode.ENTITIES,
@@ -123,10 +151,18 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 plugin.scans().worker(), false, false));
     }
 
-    private void startLag(CommandSender sender, String[] args) {
-        Parsed p = parse(args, 1);
+    private void startLag(CommandSender sender, String[] args, int parseStart, boolean forceOffline) {
+        Parsed p = parse(args, parseStart);
         if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
         Config cfg = plugin.scans().config();
+        if (forceOffline || p.offline) {
+            int radius = parseOfflineRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.offlineMaxRadius);
+            if (radius < -1) return;
+            List<World> worlds = resolveWorlds(sender, p);
+            if (worlds == null) return;
+            launchOffline(sender, cfg, "lag", List.of(), null, worlds, radius, p);
+            return;
+        }
         int radius = parseRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.defaultRadius, cfg.maxRadius);
         if (radius < 0) return;
         List<World> worlds = resolveWorlds(sender, p);
@@ -134,6 +170,77 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         launch(sender, new ScanSession(plugin, cfg, sender, worlds, ScanSession.Mode.LAG,
                 List.of(), null, radius, p.yMin, p.yMax, p.atX, p.atZ, p.export,
                 plugin.scans().worker(), false, false));
+    }
+
+    private void launchOffline(
+            CommandSender sender,
+            Config cfg,
+            String mode,
+            List<Material> mats,
+            EntityType entityFilter,
+            List<World> worlds,
+            int radius,
+            Parsed p) {
+        int cx;
+        int cz;
+        double ox;
+        double oy;
+        double oz;
+        if (p.atX != null && p.atZ != null) {
+            cx = Math.floorDiv(p.atX, 16);
+            cz = Math.floorDiv(p.atZ, 16);
+            ox = p.atX;
+            oy = 64.0;
+            oz = p.atZ;
+        } else if (sender instanceof Player pl) {
+            var loc = pl.getLocation();
+            cx = Math.floorDiv(loc.getBlockX(), 16);
+            cz = Math.floorDiv(loc.getBlockZ(), 16);
+            ox = loc.getX();
+            oy = loc.getY();
+            oz = loc.getZ();
+        } else {
+            var spawn = worlds.get(0).getSpawnLocation();
+            cx = Math.floorDiv(spawn.getBlockX(), 16);
+            cz = Math.floorDiv(spawn.getBlockZ(), 16);
+            ox = spawn.getX();
+            oy = spawn.getY();
+            oz = spawn.getZ();
+        }
+
+        int yMin = p.yMin != null ? p.yMin : cfg.blockYMin;
+        int yMax = p.yMax != null ? p.yMax : cfg.blockYMax;
+        String targets = mats.stream().map(m -> m.getKey().toString()).reduce((a, b) -> a + "," + b).orElse("");
+        String label = switch (mode) {
+            case "blocks" -> targets;
+            case "entities" -> entityFilter != null ? entityFilter.name() : "all";
+            default -> "lag";
+        };
+
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("mode\t").append(mode).append('\n');
+        if (!targets.isEmpty()) sb.append("targets\t").append(targets).append('\n');
+        sb.append("target_label\t").append(label).append('\n');
+        if (entityFilter != null) sb.append("entity_filter\t").append(entityFilter.name()).append('\n');
+        sb.append("radius\t").append(radius).append('\n');
+        sb.append("center\t").append(cx).append('\t').append(cz).append('\n');
+        sb.append("origin\t").append(ox).append('\t').append(oy).append('\t').append(oz).append('\n');
+        sb.append("y_range\t").append(yMin).append('\t').append(yMax).append('\n');
+        sb.append("auto_export\t").append(p.export).append('\n');
+        for (World w : worlds) {
+            sb.append("world\t").append(w.getName()).append('\t')
+                    .append(w.getWorldFolder().toPath().toAbsolutePath()).append('\n');
+        }
+
+        String scope = radius < 0 ? "todas las regiones .mca" : "radio " + radius + " chunks";
+        String worldDesc = worlds.size() == 1 ? worlds.get(0).getName() : worlds.size() + " mundos";
+        String startMsg = "§b[RustScan] §7Escaneo offline (.mca) §f" + mode
+                + (mode.equals("blocks") ? " §e" + targets : "")
+                + " §7en §f" + worldDesc + " §7(" + scope + ", " + cfg.offlineThreads + " hilos Rust)...";
+        List<World> toSave = (p.save || cfg.offlineSaveBeforeScan) ? worlds : List.of();
+        if (!plugin.scans().startOffline(sender, sb.toString(), toSave, startMsg)) {
+            sender.sendMessage("§c[RustScan] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
+        }
     }
 
     private void launch(CommandSender sender, ScanSession session) {
@@ -195,6 +302,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                     }
                     case "--all-worlds" -> p.allWorlds = true;
                     case "--export" -> p.export = true;
+                    case "--offline" -> p.offline = true;
+                    case "--save" -> p.save = true;
                     case "--type" -> {
                         if (++i >= args.length) { p.error = "Falta el valor de --type."; return p; }
                         p.entityType = args[i];
@@ -254,6 +363,21 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         return val;
     }
 
+    private static int parseOfflineRadius(CommandSender sender, String arg, int max) {
+        if (arg == null || arg.equalsIgnoreCase("all")) {
+            return -1;
+        }
+        int val;
+        try { val = Integer.parseInt(arg); }
+        catch (NumberFormatException e) { sender.sendMessage("§cRadio inválido: " + arg); return -2; }
+        if (val < 0) val = 0;
+        if (max > 0 && val > max) {
+            sender.sendMessage("§7Radio máximo offline permitido: " + max + ". Se usará " + max + ".");
+            val = max;
+        }
+        return val;
+    }
+
     private List<World> resolveWorlds(CommandSender sender, Parsed p) {
         List<World> out = new ArrayList<>();
         if (p.allWorlds) {
@@ -292,9 +416,10 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private static void usage(CommandSender sender) {
         sender.sendMessage("§bRustScan §7- comandos:");
-        sender.sendMessage("§f/rscan blocks <mat[,mat]> [radio] [--y min:max] [--at x,z] [--world <w>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan entities [radio] [--type <tipo>] [--at x,z] [--world <w>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan lag [radio] [--at x,z] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan blocks <mat[,mat]> [radio] [--offline] [--save] [--y min:max] [--at x,z] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan entities [radio] [--offline] [--save] [--type <tipo>] [--at x,z] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan lag [radio] [--offline] [--save] [--at x,z] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan offline <blocks|entities|lag> ... [all|radio] [--save] [--world <w>|--all-worlds]");
         sender.sendMessage("§f/rscan clusters [id] §7| §f/rscan heatmap [id] [--world <w>]");
         sender.sendMessage("§f/rscan history [n] §7| §f/rscan diff [idA] [idB] §7| §f/rscan export [json|csv]");
         sender.sendMessage("§f/rscan watch <status|on|off|now> §7| §f/rscan metrics §7| §f/rscan reload");
@@ -304,7 +429,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
         if (args.length == 1) {
-            return filter(List.of("blocks", "entities", "lag", "clusters", "heatmap",
+            return filter(List.of("blocks", "entities", "lag", "offline", "clusters", "heatmap",
                     "status", "cancel", "export", "history", "diff", "watch", "metrics",
                     "reload", "help"), args[0]);
         }
@@ -315,9 +440,17 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             return switch (sub) {
                 case "blocks" -> commaSuggestions(materialSupplier.get(), last);
                 case "entities" -> filter(entityNames(), last);
+                case "offline" -> filter(List.of("blocks", "entities", "lag"), last);
                 case "export" -> filter(List.of("json", "csv"), last);
                 case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
                 case "watch" -> filter(List.of("status", "on", "off", "now"), last);
+                default -> List.of();
+            };
+        }
+        if (args.length == 3 && sub.equals("offline")) {
+            return switch (args[1].toLowerCase(Locale.ROOT)) {
+                case "blocks" -> commaSuggestions(materialSupplier.get(), last);
+                case "entities", "lag" -> filter(List.of("all"), last);
                 default -> List.of();
             };
         }
@@ -328,9 +461,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         if (prev.equals("--world")) return commaSuggestions(worldNames(), last);
         if (prev.equals("--type")) return filter(entityNames(), last);
         if (last.startsWith("-")) {
-            List<String> flags = new ArrayList<>(List.of("--world", "--all-worlds", "--export", "--at"));
-            if (sub.equals("blocks")) flags.add("--y");
-            if (sub.equals("entities")) flags.add("--type");
+            String effective = sub.equals("offline") && args.length >= 2
+                    ? args[1].toLowerCase(Locale.ROOT)
+                    : sub;
+            List<String> flags = new ArrayList<>(List.of("--world", "--all-worlds", "--export", "--at", "--offline", "--save"));
+            if (effective.equals("blocks")) flags.add("--y");
+            if (effective.equals("entities")) flags.add("--type");
             return filter(flags, last);
         }
         return List.of();
@@ -371,7 +507,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         final List<String> pos = new ArrayList<>();
         final List<String> worlds = new ArrayList<>();
         Integer yMin, yMax, atX, atZ;
-        boolean export, allWorlds;
+        boolean export, allWorlds, offline, save;
         String entityType, error;
     }
 }

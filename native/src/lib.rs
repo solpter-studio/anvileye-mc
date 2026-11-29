@@ -1,8 +1,10 @@
 mod analysis;
+mod anvil;
 mod exporter;
 mod history;
 mod metrics;
 mod model;
+mod nbt;
 mod scanner;
 mod state;
 mod watch;
@@ -389,6 +391,49 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_updateServerMetric
             eng.metrics.update_server(tps, mspt);
         }
     }));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_rustscan_NativeBridge_runOfflineScan(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_tsv: JString,
+) -> jstring {
+    guarded(&mut env, "runOfflineScan", |env| {
+        let req_str = read_str(env, &request_tsv)?;
+        let req = anvil::OfflineRequest::parse_tsv(&req_str)?;
+        let (cfg, scan_id) = {
+            let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
+            (eng.config.clone(), eng.next_scan_id())
+        };
+        let outcome = anvil::run_offline_scan(&req, &cfg, scan_id)?;
+        let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
+        Ok(eng.finish_offline(outcome))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_rustscan_NativeBridge_offlineProgress(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    guarded(&mut env, "offlineProgress", |_| {
+        Ok(anvil::progress_text().unwrap_or_default())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_rustscan_NativeBridge_cancelOfflineScan(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    guarded(&mut env, "cancelOfflineScan", |_| {
+        Ok(if anvil::cancel_active() {
+            "OK\t1".to_string()
+        } else {
+            "OK\t0".to_string()
+        })
+    })
 }
 
 #[cfg(test)]

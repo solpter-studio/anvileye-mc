@@ -34,6 +34,9 @@ class ConfigTest {
         yaml.set("metrics.bind", "127.0.0.1");
         yaml.set("metrics.port", 80); // clamp -> 1024
         yaml.set("metrics.path", "/prom");
+        yaml.set("offline.threads", 99); // clamp -> 32
+        yaml.set("offline.max-radius", -10); // min -> 0
+        yaml.set("offline.save-before-scan", true);
 
         JavaPlugin plugin = mock(JavaPlugin.class);
         when(plugin.getConfig()).thenReturn(yaml);
@@ -48,6 +51,9 @@ class ConfigTest {
         assertEquals(5, cfg.watchIntervalSeconds);
         assertEquals(12, cfg.watchRadius);
         assertEquals(List.of("world", "world_nether"), cfg.watchWorlds);
+        assertEquals(32, cfg.offlineThreads);
+        assertEquals(0, cfg.offlineMaxRadius);
+        assertTrue(cfg.offlineSaveBeforeScan);
 
         String tsv = cfg.toNativeTsv();
         assertTrue(tsv.contains("entity_weight\t0.0\n"), tsv);
@@ -60,6 +66,7 @@ class ConfigTest {
         assertTrue(tsv.contains("watch_cooldown_seconds\t0\n"), tsv);
         assertTrue(tsv.contains("metrics_port\t1024\n"), tsv);
         assertTrue(tsv.contains("metrics_path\t/prom\n"), tsv);
+        assertTrue(tsv.contains("offline_threads\t32\n"), tsv);
     }
 
     @Test
@@ -82,6 +89,9 @@ class ConfigTest {
         assertEquals(300, cfg.watchIntervalSeconds);
         assertEquals(6, cfg.watchRadius);
         assertTrue(cfg.watchWorlds.isEmpty());
+        assertEquals(4, cfg.offlineThreads);
+        assertEquals(512, cfg.offlineMaxRadius);
+        assertFalse(cfg.offlineSaveBeforeScan);
 
         String tsv = cfg.toNativeTsv();
         assertTrue(tsv.contains("entity_weight\t1.0\n"), tsv);
@@ -101,6 +111,7 @@ class ConfigTest {
         assertTrue(tsv.contains("metrics_bind\t127.0.0.1\n"), tsv);
         assertTrue(tsv.contains("metrics_port\t9125\n"), tsv);
         assertTrue(tsv.contains("metrics_path\t/metrics\n"), tsv);
+        assertTrue(tsv.contains("offline_threads\t4\n"), tsv);
     }
 
     @Test

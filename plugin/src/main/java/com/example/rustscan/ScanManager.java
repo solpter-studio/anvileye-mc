@@ -37,6 +37,7 @@ public final class ScanManager {
     private final NativeBridge.Backend nativeApi;
     private Config config;
     private ScanSession active;
+    private volatile boolean offlineActive;
     private BukkitTask scanTask;
     private BukkitTask samplerTask;
     private BukkitTask watchTask;
@@ -81,10 +82,44 @@ public final class ScanManager {
     }
 
     public boolean start(ScanSession session) {
-        if (active != null) return false;
+        if (active != null || offlineActive) return false;
         active = session;
         session.start();
         scanTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        return true;
+    }
+
+    public boolean startOffline(
+            CommandSender sender,
+            String requestTsv,
+            List<World> worldsToSave,
+            String startMessage) {
+        if (active != null || offlineActive) return false;
+        offlineActive = true;
+        if (worldsToSave != null) {
+            for (World w : worldsToSave) {
+                w.save();
+            }
+        }
+        sender.sendMessage(startMessage);
+        try {
+            worker.execute(() -> {
+                String out;
+                try {
+                    out = nativeApi.runOfflineScan(requestTsv);
+                } catch (Throwable t) {
+                    out = "ERR\t1\tError offline: " + t.getMessage();
+                } finally {
+                    offlineActive = false;
+                }
+                String finalOut = out;
+                Bukkit.getScheduler().runTask(plugin, () -> renderNativeOutput(sender, finalOut));
+            });
+        } catch (Throwable t) {
+            offlineActive = false;
+            sender.sendMessage("§c[RustScan] No se pudo iniciar el escaneo offline: " + t.getMessage());
+            return true;
+        }
         return true;
     }
 
@@ -111,20 +146,32 @@ public final class ScanManager {
     }
 
     public void status(CommandSender sender) {
-        if (active == null) {
-            sender.sendMessage("§b[RustScan] §7No hay ningún escaneo activo.");
-        } else {
+        if (active != null) {
             sender.sendMessage("§b[RustScan] §f" + active.progressText());
+        } else if (offlineActive) {
+            String progress = nativeApi.offlineProgress();
+            if (progress == null || progress.isBlank() || progress.startsWith("ERR")) {
+                sender.sendMessage("§b[RustScan] §fEscaneando regiones offline (.mca)...");
+            } else {
+                sender.sendMessage("§b[RustScan] §f" + progress);
+            }
+        } else {
+            sender.sendMessage("§b[RustScan] §7No hay ningún escaneo activo.");
         }
     }
 
     public void cancel(CommandSender sender) {
-        if (active == null) {
-            sender.sendMessage("§7[RustScan] No hay ningún escaneo que cancelar.");
+        if (active != null) {
+            active.cancel();
+            sender.sendMessage("§e[RustScan] Cancelando el escaneo...");
             return;
         }
-        active.cancel();
-        sender.sendMessage("§e[RustScan] Cancelando el escaneo...");
+        if (offlineActive) {
+            nativeApi.cancelOfflineScan();
+            sender.sendMessage("§e[RustScan] Cancelando el escaneo offline...");
+            return;
+        }
+        sender.sendMessage("§7[RustScan] No hay ningún escaneo que cancelar.");
     }
 
     public void runNative(CommandSender sender, Supplier<String> call) {
@@ -242,6 +289,10 @@ public final class ScanManager {
         if (active != null) {
             active.cancel();
             active = null;
+        }
+        if (offlineActive) {
+            nativeApi.cancelOfflineScan();
+            offlineActive = false;
         }
         NativeBridge.shutdown();
         worker.shutdownNow();
@@ -404,7 +455,7 @@ public final class ScanManager {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "RustScan/0.6.0")
+                    .header("User-Agent", "RustScan/0.7.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             tlsClient.sendAsync(req, HttpResponse.BodyHandlers.discarding())
