@@ -63,6 +63,10 @@ impl Default for MetricsRuntime {
     }
 }
 
+fn lock_data(m: &Mutex<MetricsData>) -> std::sync::MutexGuard<'_, MetricsData> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl MetricsRuntime {
     pub fn configure(&mut self, cfg: &EngineConfig) -> Option<String> {
         if let Ok(mut d) = self.data.lock() {
@@ -166,13 +170,25 @@ impl MetricsRuntime {
     }
 
     pub fn sync_history(&self, records: Vec<ScanRecord>) {
-        if let Ok(mut d) = self.data.lock() {
-            d.recent_scans = records;
-            let cap = d.max_history.max(1);
-            if d.recent_scans.len() > cap {
-                let extra = d.recent_scans.len() - cap;
-                d.recent_scans.drain(0..extra);
+        let mut d = lock_data(&self.data);
+        d.recent_scans = records;
+        let cap = d.max_history.max(1);
+        if d.recent_scans.len() > cap {
+            let extra = d.recent_scans.len() - cap;
+            d.recent_scans.drain(0..extra);
+        }
+        if d.scans_by_type.is_empty() {
+            let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+            let mut last_dur: BTreeMap<String, i64> = BTreeMap::new();
+            let mut last_ch: BTreeMap<String, i32> = BTreeMap::new();
+            for r in &d.recent_scans {
+                *counts.entry(r.scan_type.clone()).or_insert(0) += 1;
+                last_dur.insert(r.scan_type.clone(), r.duration_ms);
+                last_ch.insert(r.scan_type.clone(), r.chunks_scanned);
             }
+            d.scans_by_type = counts;
+            d.last_duration_ms = last_dur;
+            d.last_chunks = last_ch;
         }
     }
 
@@ -225,7 +241,7 @@ impl MetricsRuntime {
             return "OK\nLINE\t§b[RustScan] §fMétricas Prometheus: §7desactivadas (activa metrics.enabled en config.yml)\n"
                 .to_string();
         }
-        let d = self.data.lock().unwrap();
+        let d = lock_data(&self.data);
         let total_scans: u64 = d.scans_by_type.values().sum();
         let mut out = String::from("OK\n");
         out.push_str(&format!(
@@ -320,7 +336,9 @@ fn serve_loop(
 enum ReadHeaderOutcome {
     Complete(Vec<u8>),
     TooLarge,
-    ClosedOrTimeout,
+    TimedOut,
+    Incomplete,
+    Closed,
 }
 
 fn read_http_headers(stream: &mut TcpStream) -> ReadHeaderOutcome {
@@ -331,7 +349,11 @@ fn read_http_headers(stream: &mut TcpStream) -> ReadHeaderOutcome {
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return ReadHeaderOutcome::ClosedOrTimeout;
+            return if buf.is_empty() {
+                ReadHeaderOutcome::Closed
+            } else {
+                ReadHeaderOutcome::TimedOut
+            };
         }
         let rem = deadline.saturating_duration_since(now).max(Duration::from_millis(10));
         let _ = stream.set_read_timeout(Some(rem));
@@ -339,9 +361,9 @@ fn read_http_headers(stream: &mut TcpStream) -> ReadHeaderOutcome {
         match stream.read(&mut chunk) {
             Ok(0) => {
                 return if buf.is_empty() {
-                    ReadHeaderOutcome::ClosedOrTimeout
+                    ReadHeaderOutcome::Closed
                 } else {
-                    ReadHeaderOutcome::Complete(buf)
+                    ReadHeaderOutcome::Incomplete
                 };
             }
             Ok(n) => {
@@ -355,16 +377,12 @@ fn read_http_headers(stream: &mut TcpStream) -> ReadHeaderOutcome {
                     return ReadHeaderOutcome::Complete(buf);
                 }
             }
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::Interrupted =>
-            {
-                continue;
-            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 return if buf.is_empty() {
-                    ReadHeaderOutcome::ClosedOrTimeout
+                    ReadHeaderOutcome::Closed
                 } else {
-                    ReadHeaderOutcome::Complete(buf)
+                    ReadHeaderOutcome::TimedOut
                 };
             }
         }
@@ -378,11 +396,13 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
     let raw = match read_http_headers(&mut stream) {
         ReadHeaderOutcome::Complete(b) => b,
         ReadHeaderOutcome::TooLarge => {
-            write_response(
+            write_response_ext(
                 &mut stream,
                 "431 Request Header Fields Too Large",
                 "text/plain",
+                "",
                 "headers too large\n",
+                false,
             );
             let _ = stream.shutdown(std::net::Shutdown::Write);
             let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
@@ -395,7 +415,25 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
             }
             return;
         }
-        ReadHeaderOutcome::ClosedOrTimeout => return,
+        ReadHeaderOutcome::TimedOut => {
+            write_response(
+                &mut stream,
+                "408 Request Timeout",
+                "text/plain",
+                "request timeout\n",
+            );
+            return;
+        }
+        ReadHeaderOutcome::Incomplete => {
+            write_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                "incomplete request\n",
+            );
+            return;
+        }
+        ReadHeaderOutcome::Closed => return,
     };
 
     let req = String::from_utf8_lossy(&raw);
@@ -407,34 +445,46 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
     let path = pq.next().unwrap_or(raw_path);
     let query = pq.next().unwrap_or("");
 
-    if method != "GET" {
-        write_response(&mut stream, "405 Method Not Allowed", "text/plain", "");
+    let is_head = method == "HEAD";
+    if method != "GET" && !is_head {
+        write_response_ext(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            "Allow: GET, HEAD\r\n",
+            "",
+            false,
+        );
         return;
     }
 
     if path == "/health" {
         let body = render_health(data);
-        write_response(
+        write_response_ext(
             &mut stream,
             "200 OK",
             "application/json; charset=utf-8",
+            "",
             &body,
+            is_head,
         );
         return;
     }
 
     if path == metrics_path {
-        let auth_token = { data.lock().unwrap().auth_token.clone() };
+        let auth_token = { lock_data(data).auth_token.clone() };
         if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
-            write_unauthorized(&mut stream);
+            write_unauthorized(&mut stream, is_head);
             return;
         }
         let body = render_prometheus(data);
-        write_response(
+        write_response_ext(
             &mut stream,
             "200 OK",
             "text/plain; version=0.0.4; charset=utf-8",
+            "",
             &body,
+            is_head,
         );
         return;
     }
@@ -450,108 +500,121 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
 
     if is_web_route {
         let (web_enabled, auth_token) = {
-            let d = data.lock().unwrap();
+            let d = lock_data(data);
             (d.web_enabled, d.auth_token.clone())
         };
         if !web_enabled {
-            write_response(&mut stream, "404 Not Found", "text/plain", "not found\n");
+            write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
             return;
         }
         if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
-            write_unauthorized(&mut stream);
+            write_unauthorized(&mut stream, is_head);
             return;
         }
 
         if path == "/" || path == "/dashboard" {
-            write_response(
+            write_response_ext(
                 &mut stream,
                 "200 OK",
                 "text/html; charset=utf-8",
+                "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'\r\n",
                 web::DASHBOARD_HTML,
+                is_head,
             );
             return;
         }
         if path == "/api/overview" {
             let body = {
-                let d = data.lock().unwrap();
+                let d = lock_data(data);
                 web::render_overview_json(&d)
             };
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response_ext(&mut stream, "200 OK", "application/json; charset=utf-8", "", &body, is_head);
             return;
         }
         if path == "/api/history" {
             let body = {
-                let d = data.lock().unwrap();
+                let d = lock_data(data);
                 web::render_history_json(&d.recent_scans)
             };
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response_ext(&mut stream, "200 OK", "application/json; charset=utf-8", "", &body, is_head);
             return;
         }
         if let Some(rest) = path.strip_prefix("/api/scan/") {
             if rest.is_empty() {
-                write_response(
+                write_response_ext(
                     &mut stream,
                     "404 Not Found",
                     "application/json; charset=utf-8",
+                    "",
                     "{\"error\":\"scan not found\"}",
+                    is_head,
                 );
                 return;
             }
             if let Some(id) = rest.strip_suffix(".csv") {
                 let csv_opt = {
-                    let d = data.lock().unwrap();
+                    let d = lock_data(data);
                     web::find_scan(&d.recent_scans, id)
                         .map(|r| (r.scan_id.clone(), r.scan_type.clone(), web::render_scan_csv(r)))
                 };
                 match csv_opt {
                     Some((sid, stype, body)) => {
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/csv; charset=utf-8\r\nContent-Disposition: attachment; filename=\"{sid}-{stype}.csv\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
+                        let extra = format!("Content-Disposition: attachment; filename=\"{sid}-{stype}.csv\"\r\n");
+                        write_response_ext(
+                            &mut stream,
+                            "200 OK",
+                            "text/csv; charset=utf-8",
+                            &extra,
+                            &body,
+                            is_head,
                         );
-                        let _ = stream.write_all(resp.as_bytes());
-                        let _ = stream.flush();
                     }
-                    None => write_response(
+                    None => write_response_ext(
                         &mut stream,
                         "404 Not Found",
                         "application/json; charset=utf-8",
+                        "",
                         "{\"error\":\"scan not found\"}",
+                        is_head,
                     ),
                 }
                 return;
             }
             let json_opt = {
-                let d = data.lock().unwrap();
+                let d = lock_data(data);
                 web::find_scan(&d.recent_scans, rest).map(web::render_scan_json)
             };
             match json_opt {
                 Some(body) => {
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
+                    write_response_ext(&mut stream, "200 OK", "application/json; charset=utf-8", "", &body, is_head)
                 }
-                None => write_response(
+                None => write_response_ext(
                     &mut stream,
                     "404 Not Found",
                     "application/json; charset=utf-8",
+                    "",
                     "{\"error\":\"scan not found\"}",
+                    is_head,
                 ),
             }
             return;
         }
         if let Some(id) = path.strip_prefix("/api/clusters/") {
             let json_opt = {
-                let d = data.lock().unwrap();
+                let d = lock_data(data);
                 web::find_scan(&d.recent_scans, id).map(web::render_clusters_json)
             };
             match json_opt {
                 Some(body) => {
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
+                    write_response_ext(&mut stream, "200 OK", "application/json; charset=utf-8", "", &body, is_head)
                 }
-                None => write_response(
+                None => write_response_ext(
                     &mut stream,
                     "404 Not Found",
                     "application/json; charset=utf-8",
+                    "",
                     "{\"error\":\"scan not found\"}",
+                    is_head,
                 ),
             }
             return;
@@ -560,16 +623,18 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
             let id_a = query_param(query, "a").unwrap_or_default();
             let id_b = query_param(query, "b").unwrap_or_default();
             if id_a.trim().is_empty() || id_b.trim().is_empty() {
-                write_response(
+                write_response_ext(
                     &mut stream,
                     "400 Bad Request",
                     "application/json; charset=utf-8",
+                    "",
                     "{\"error\":\"parámetros 'a' y 'b' requeridos\"}",
+                    is_head,
                 );
                 return;
             }
             let result = {
-                let d = data.lock().unwrap();
+                let d = lock_data(data);
                 let a = web::find_scan(&d.recent_scans, &id_a);
                 let b = web::find_scan(&d.recent_scans, &id_b);
                 match (a, b) {
@@ -579,20 +644,22 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
             };
             match result {
                 Ok(body) => {
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
+                    write_response_ext(&mut stream, "200 OK", "application/json; charset=utf-8", "", &body, is_head)
                 }
-                Err(msg) => write_response(
+                Err(msg) => write_response_ext(
                     &mut stream,
                     "400 Bad Request",
                     "application/json; charset=utf-8",
+                    "",
                     &format!("{{\"error\":\"{}\"}}", crate::model::json_escape(&msg)),
+                    is_head,
                 ),
             }
             return;
         }
     }
 
-    write_response(&mut stream, "404 Not Found", "text/plain", "not found\n");
+    write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -647,8 +714,8 @@ fn is_authorized(req: &str, query: &str, expected: &str) -> bool {
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("authorization") {
-                if let Some(bearer) = v.trim().strip_prefix("Bearer ") {
-                    if ct_eq(bearer.trim().as_bytes(), exp) {
+                if let Some((scheme, token)) = v.trim().split_once(|c: char| c.is_ascii_whitespace()) {
+                    if scheme.eq_ignore_ascii_case("bearer") && ct_eq(token.trim().as_bytes(), exp) {
                         return true;
                     }
                 }
@@ -669,19 +736,33 @@ fn query_param(query: &str, key: &str) -> Option<String> {
     None
 }
 
-fn write_unauthorized(stream: &mut TcpStream) {
+fn write_unauthorized(stream: &mut TcpStream, head_only: bool) {
     let body = "{\"error\":\"unauthorized\"}";
-    let resp = format!(
-        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    write_response_ext(
+        stream,
+        "401 Unauthorized",
+        "application/json; charset=utf-8",
+        "WWW-Authenticate: Bearer\r\n",
+        body,
+        head_only,
     );
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
 }
 
 fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    write_response_ext(stream, status, content_type, "", body, false);
+}
+
+fn write_response_ext(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &str,
+    body: &str,
+    head_only: bool,
+) {
+    let out_body = if head_only { "" } else { body };
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\n{extra_headers}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out_body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -689,7 +770,7 @@ fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body
 }
 
 pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
-    let d = data.lock().unwrap();
+    let d = lock_data(data);
     let mut sb = String::with_capacity(1024);
 
     sb.push_str("# HELP rustscan_server_tps Paper server 1-minute TPS.\n");
@@ -778,7 +859,7 @@ pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
 }
 
 pub fn render_health(data: &Arc<Mutex<MetricsData>>) -> String {
-    let d = data.lock().unwrap();
+    let d = lock_data(data);
     format!(
         "{{\"status\":\"ok\",\"engine\":\"rust\",\"version\":\"{}\",\"tps\":{:.2},\"mspt\":{:.2},\"watchRuns\":{},\"watchAlerts\":{}}}",
         env!("CARGO_PKG_VERSION"),

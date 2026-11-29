@@ -357,7 +357,8 @@ let historyList = [], curScan = null, curWorld = '', autoOn = true;
 let cam = { x: 0, z: 0, cell: 24 }, drag = null;
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800);}
-function copyTp(x,y,z){const c=`/tp ${x} ${y} ${z}`;if(navigator.clipboard)navigator.clipboard.writeText(c);toast('Copiado: '+c);}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function copyTp(x,y,z){const c=`/tp ${Number(x)|0} ${Number(y)|0} ${Number(z)|0}`;if(navigator.clipboard)navigator.clipboard.writeText(c);toast('Copiado: '+c);}
 
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('.tab,.panel').forEach(el=>el.classList.remove('active'));
@@ -491,10 +492,13 @@ function renderContainers(){
   const f=document.getElementById('contFilter').value.toLowerCase();
   const list=(curScan?.containers||[]).filter(c=>!f||(c.kind+c.world).toLowerCase().includes(f));
   document.getElementById('contCount').textContent=`${list.length} contenedor(es)`;
-  document.getElementById('contBody').innerHTML=list.slice(0,200).map(c=>`<tr>
-    <td>${c.world} [${c.chunkX},${c.chunkZ}] (${c.x}, ${c.y}, ${c.z})</td>
-    <td><b>${c.kind}</b></td><td>${c.count}</td><td>${c.nestedCount}</td>
-    <td><button onclick="copyTp(${c.x},${c.y},${c.z})">Copiar /tp</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin contenedores en este escaneo.</td></tr>';
+  document.getElementById('contBody').innerHTML=list.slice(0,200).map(c=>{
+    const x=Number(c.x)|0,y=Number(c.y)|0,z=Number(c.z)|0;
+    return `<tr>
+    <td>${esc(c.world)} [${Number(c.chunkX)|0},${Number(c.chunkZ)|0}] (${x}, ${y}, ${z})</td>
+    <td><b>${esc(c.kind)}</b></td><td>${Number(c.count)|0}</td><td>${Number(c.nestedCount)|0}</td>
+    <td><button onclick="copyTp(${x},${y},${z})">Copiar /tp</button></td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="muted">Sin contenedores en este escaneo.</td></tr>';
 }
 
 function renderFindings(){
@@ -502,29 +506,36 @@ function renderFindings(){
   const f=document.getElementById('findFilter').value.toLowerCase();
   const list=(curScan?.findings||[]).filter(x=>(sev==='ALL'||x.severity===sev)&&(!f||(x.category+x.detail+x.world).toLowerCase().includes(f)));
   document.getElementById('findCount').textContent=`${list.length} hallazgo(s)`;
-  document.getElementById('findBody').innerHTML=list.slice(0,200).map(x=>`<tr>
-    <td><span class="sev ${x.severity}">${x.severity}</span></td>
-    <td>${x.category}</td><td>${x.world} [${x.chunkX},${x.chunkZ}]</td>
-    <td>${x.riskScore.toFixed(1)}</td><td>${x.detail}</td>
-    <td><button onclick="copyTp(${x.chunkX*16+8},64,${x.chunkZ*16+8})">Copiar /tp</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Sin hallazgos en este escaneo.</td></tr>';
+  document.getElementById('findBody').innerHTML=list.slice(0,200).map(x=>{
+    const sevCls=(x.severity==='CRITICAL'||x.severity==='WARN')?x.severity:'';
+    const cx=Number(x.chunkX)|0,cz=Number(x.chunkZ)|0;
+    return `<tr>
+    <td><span class="sev ${sevCls}">${esc(x.severity)}</span></td>
+    <td>${esc(x.category)}</td><td>${esc(x.world)} [${cx},${cz}]</td>
+    <td>${Number(x.riskScore||0).toFixed(1)}</td><td>${esc(x.detail)}</td>
+    <td><button onclick="copyTp(${cx*16+8},64,${cz*16+8})">Copiar /tp</button></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">Sin hallazgos en este escaneo.</td></tr>';
 }
 
 async function loadClusters(id){
   const data = await api('/api/clusters/' + encodeURIComponent(id));
   document.getElementById('clusterMeta').textContent = `${data.clusters.length} cluster(s) detectados en ${data.scanId}`;
-  document.getElementById('clusterCards').innerHTML = data.clusters.slice(0,30).map((c,i)=>`<div class="card">
-    <h4>#${i+1} ${c.world} [${c.minX}..${c.maxX}, ${c.minZ}..${c.maxZ}]</h4>
-    <div>Valor total: <b>${c.totalValue.toFixed(1)}</b> (${c.chunks} chunks)</div>
-    <div class="muted">Pico [${c.peakX},${c.peakZ}] · Ent ${c.entities} · Tiles ${c.tiles} · Hoppers ${c.hoppers} · Spawners ${c.spawners}</div>
-    <button style="margin-top:8px" onclick="copyTp(${c.peakX*16+8},64,${c.peakZ*16+8})">Copiar /tp pico</button></div>`).join('') || '<div class="muted">Sin clusters activos.</div>';
+  document.getElementById('clusterCards').innerHTML = data.clusters.slice(0,30).map((c,i)=>{
+    const px=Number(c.peakX)|0,pz=Number(c.peakZ)|0;
+    return `<div class="card">
+    <h4>#${i+1} ${esc(c.world)} [${Number(c.minX)|0}..${Number(c.maxX)|0}, ${Number(c.minZ)|0}..${Number(c.maxZ)|0}]</h4>
+    <div>Valor total: <b>${Number(c.totalValue||0).toFixed(1)}</b> (${Number(c.chunks)|0} chunks)</div>
+    <div class="muted">Pico [${px},${pz}] · Ent ${Number(c.entities)|0} · Tiles ${Number(c.tiles)|0} · Hoppers ${Number(c.hoppers)|0} · Spawners ${Number(c.spawners)|0}</div>
+    <button style="margin-top:8px" onclick="copyTp(${px*16+8},64,${pz*16+8})">Copiar /tp pico</button></div>`;
+  }).join('') || '<div class="muted">Sin clusters activos.</div>';
 }
 
 document.getElementById('runDiff').onclick=async()=>{
   const a=document.getElementById('diffA').value,b=document.getElementById('diffB').value;
   try{
     const d=await api(`/api/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
-    const rows=d.chunkDeltas.slice(0,50).map(c=>`<tr><td>${c.world} [${c.chunkX},${c.chunkZ}]</td><td>${c.before.toFixed(1)}</td><td>${c.after.toFixed(1)}</td><td><b>${c.delta>=0?'+':''}${c.delta.toFixed(1)}</b></td></tr>`).join('');
-    document.getElementById('diffOut').innerHTML=`<div><b>${d.idA} → ${d.idB}</b> [${d.type}] · total ${d.totalA} → ${d.totalB} (${d.deltaTotal>=0?'+':''}${d.deltaTotal})</div>
+    const rows=d.chunkDeltas.slice(0,50).map(c=>`<tr><td>${esc(c.world)} [${Number(c.chunkX)|0},${Number(c.chunkZ)|0}]</td><td>${Number(c.before||0).toFixed(1)}</td><td>${Number(c.after||0).toFixed(1)}</td><td><b>${c.delta>=0?'+':''}${Number(c.delta||0).toFixed(1)}</b></td></tr>`).join('');
+    document.getElementById('diffOut').innerHTML=`<div><b>${esc(d.idA)} → ${esc(d.idB)}</b> [${esc(d.type)}] · total ${Number(d.totalA)|0} → ${Number(d.totalB)|0} (${d.deltaTotal>=0?'+':''}${Number(d.deltaTotal)|0})</div>
       <table><thead><tr><th>Chunk</th><th>Antes</th><th>Después</th><th>Delta</th></tr></thead><tbody>${rows||'<tr><td colspan="4" class="muted">Sin cambios.</td></tr>'}</tbody></table>`;
   }catch(e){document.getElementById('diffOut').textContent='No se pueden comparar: '+e.message;}
 };

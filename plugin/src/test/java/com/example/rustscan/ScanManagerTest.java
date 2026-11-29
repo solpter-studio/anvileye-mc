@@ -174,6 +174,11 @@ class ScanManagerTest {
 
             // Ya liberado: permite un nuevo escaneo offline
             assertTrue(manager.startOffline(sender, "mode\tlag\n", List.of(), "§bSegundo offline"));
+
+            // Si el plugin se deshabilita mientras el worker completa (IllegalPluginAccessException), no propaga excepción
+            doThrow(new org.bukkit.plugin.IllegalPluginAccessException("disabled"))
+                    .when(scheduler).runTask(eq(plugin), any(Runnable.class));
+            assertDoesNotThrow(() -> pendingWork.get(1).run());
         }
     }
 }

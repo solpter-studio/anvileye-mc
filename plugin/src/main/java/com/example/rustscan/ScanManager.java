@@ -40,6 +40,7 @@ public final class ScanManager {
     private Config config;
     private ScanSession active;
     private volatile boolean offlineActive;
+    private volatile boolean shuttingDown;
     private Runnable scanCancel;
     private Runnable samplerCancel;
     private Runnable watchCancel;
@@ -59,10 +60,19 @@ public final class ScanManager {
     }
 
     private void runOnMain(Runnable task) {
-        if (FOLIA) {
-            Bukkit.getGlobalRegionScheduler().run(plugin, ignored -> task.run());
-        } else {
-            Bukkit.getScheduler().runTask(plugin, task);
+        if (shuttingDown) return;
+        try {
+            if (FOLIA) {
+                Bukkit.getGlobalRegionScheduler().run(plugin, ignored -> {
+                    if (!shuttingDown) task.run();
+                });
+            } else {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (!shuttingDown) task.run();
+                });
+            }
+        } catch (org.bukkit.plugin.IllegalPluginAccessException ignored) {
+            // El plugin se deshabilitó mientras el hilo worker completaba una llamada JNI.
         }
     }
 
@@ -315,6 +325,7 @@ public final class ScanManager {
     }
 
     public void shutdown() {
+        shuttingDown = true;
         cancelWatchTask();
         cancelScanTask();
         if (samplerCancel != null) {
@@ -330,7 +341,15 @@ public final class ScanManager {
             offlineActive = false;
         }
         NativeBridge.shutdown();
-        worker.shutdownNow();
+        worker.shutdown();
+        try {
+            if (!worker.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                worker.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            worker.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     public void renderNativeOutput(CommandSender sender, String output) {

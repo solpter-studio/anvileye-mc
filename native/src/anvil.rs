@@ -1211,6 +1211,12 @@ where
 {
     let mut errors = Vec::new();
     if bytes.len() < HEADER_BYTES {
+        prog.corrupt_chunks.fetch_add(1, Ordering::Relaxed);
+        errors.push((
+            rx * 32,
+            rz * 32,
+            format!("archivo .mca truncado ({} bytes < {HEADER_BYTES})", bytes.len()),
+        ));
         return errors;
     }
     let mut scratch = Vec::with_capacity(32 * 1024);
@@ -1266,7 +1272,8 @@ where
     F: FnMut(i32, i32, &[u8]) -> Result<(), String>,
 {
     if bytes.len() < HEADER_BYTES {
-        return 0;
+        prog.corrupt_chunks.fetch_add(1, Ordering::Relaxed);
+        return 1;
     }
     let mut scratch = Vec::with_capacity(32 * 1024);
     let mut corrupt = 0;
@@ -1333,7 +1340,11 @@ fn decompress_chunk(
     // Bit 7 activo indica archivo externo c.<cx>.<cz>.mcc (chunks > 1 MiB).
     if (ctype & 0x80) != 0 {
         let ext_path = dir.join(format!("c.{cx}.{cz}.mcc"));
-        let ext_bytes = fs::read(&ext_path).map_err(|e| format!("archivo .mcc faltante: {e}"))?;
+        let meta = fs::metadata(&ext_path).map_err(|e| format!("archivo .mcc faltante: {e}"))?;
+        if meta.len() > MAX_DECOMPRESSED_BYTES as u64 {
+            return Err("archivo .mcc excede el límite de seguridad".to_string());
+        }
+        let ext_bytes = fs::read(&ext_path).map_err(|e| format!("archivo .mcc ilegible: {e}"))?;
         return decompress_payload(ctype & 0x7f, &ext_bytes, out);
     }
 
@@ -1523,42 +1534,124 @@ fn load_usercache(req: &OfflineRequest) -> BTreeMap<String, String> {
 }
 
 /// Parser JSON mínimo sin dependencias para `usercache.json` de Paper/Spigot.
+/// Respeta comillas/escapes (incluyendo `{`, `}` dentro de strings y `\uXXXX`).
 pub fn parse_usercache_json(text: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for obj in text.split('{').skip(1) {
-        let body = obj.split('}').next().unwrap_or(obj);
-        let name = extract_json_str(body, "name");
-        let uuid = extract_json_str(body, "uuid");
-        if let (Some(n), Some(u)) = (name, uuid) {
-            if !n.is_empty() && !u.is_empty() {
-                map.insert(u.to_ascii_lowercase(), n);
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let start = i + 1;
+            let mut depth = 1usize;
+            let mut in_str = false;
+            let mut esc = false;
+            i += 1;
+            while i < bytes.len() && depth > 0 {
+                let b = bytes[i];
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if b == b'\\' {
+                        esc = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                } else if b == b'"' {
+                    in_str = true;
+                } else if b == b'{' {
+                    depth += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
             }
+            let end = if depth == 0 { i - 1 } else { i };
+            if let Ok(body) = std::str::from_utf8(&bytes[start..end]) {
+                let name = extract_json_str(body, "name");
+                let uuid = extract_json_str(body, "uuid");
+                if let (Some(n), Some(u)) = (name, uuid) {
+                    if !n.is_empty() && !u.is_empty() {
+                        map.insert(u.to_ascii_lowercase(), n);
+                    }
+                }
+            }
+        } else {
+            i += 1;
         }
     }
     map
 }
 
 fn extract_json_str(body: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let pos = body.find(&needle)?;
-    let rest = &body[pos + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
-    if !after.starts_with('"') {
-        return None;
+    let mut chars = body.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let k = parse_json_string_content(&mut chars)?;
+        // Saltar espacios y comprobar ':'
+        while let Some(&(_, ws)) = chars.peek() {
+            if ws.is_ascii_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if !matches!(chars.peek(), Some(&(_, ':'))) {
+            continue;
+        }
+        chars.next(); // ':'
+        while let Some(&(_, ws)) = chars.peek() {
+            if ws.is_ascii_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if matches!(chars.peek(), Some(&(_, '"'))) {
+            chars.next(); // opening '"'
+            let val = parse_json_string_content(&mut chars)?;
+            if k == key {
+                return Some(val);
+            }
+        }
     }
+    None
+}
+
+fn parse_json_string_content(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+) -> Option<String> {
     let mut out = String::new();
-    let mut escaped = false;
-    for ch in after[1..].chars() {
-        if escaped {
-            out.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            return Some(out);
-        } else {
-            out.push(ch);
+    while let Some((_, ch)) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => {
+                let (_, esc) = chars.next()?;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let mut hex = String::with_capacity(4);
+                        for _ in 0..4 {
+                            hex.push(chars.next()?.1);
+                        }
+                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                            if let Some(c) = char::from_u32(code) {
+                                out.push(c);
+                            }
+                        }
+                    }
+                    other => out.push(other),
+                }
+            }
+            other => out.push(other),
         }
     }
     None
@@ -1575,6 +1668,9 @@ fn decompress_dat(raw: &[u8]) -> Result<Vec<u8>, String> {
         }
         Ok(out)
     } else {
+        if raw.len() > MAX_DECOMPRESSED_BYTES {
+            return Err("playerdata sin comprimir excede límite".to_string());
+        }
         Ok(raw.to_vec())
     }
 }
@@ -1594,6 +1690,13 @@ fn process_player_file(
     cfg: &EngineConfig,
     acc: &mut WorkerAcc,
 ) {
+    let Ok(meta) = fs::metadata(&job.path) else {
+        return;
+    };
+    if meta.len() > MAX_DECOMPRESSED_BYTES as u64 {
+        acc.corrupt_players += 1;
+        return;
+    }
     let Ok(raw) = fs::read(&job.path) else {
         return;
     };
@@ -1685,8 +1788,8 @@ fn process_region_audit(
     if region_file.is_file() {
         if let Ok(bytes) = fs::read(region_file) {
             acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                seen_chunks.insert((cx, cz));
                 let issues = nbt::parse_chunk_block_entity_audit(nbt_bytes, &rules)?;
+                seen_chunks.insert((cx, cz));
                 for issue in issues {
                     record_audit_issue(&job.world, cx, cz, issue, acc);
                 }
@@ -1700,8 +1803,8 @@ fn process_region_audit(
     if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
         if let Ok(bytes) = fs::read(&entities_file) {
             acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
-                seen_chunks.insert((cx, cz));
                 let issues = nbt::parse_chunk_entity_audit(nbt_bytes, &rules)?;
+                seen_chunks.insert((cx, cz));
                 for issue in issues {
                     record_audit_issue(&job.world, cx, cz, issue, acc);
                 }

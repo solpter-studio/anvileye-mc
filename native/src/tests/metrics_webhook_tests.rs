@@ -656,6 +656,48 @@ fn http_hardening_slowloris_large_cookies_fragmented_tcp_and_url_encoded_token()
     );
     assert!(enc_resp.starts_with("HTTP/1.1 200 OK"), "{enc_resp}");
 
+    // 6) Ronda 2 #7: Authorization: bearer (minúsculas, RFC 7235) -> 200 OK
+    let lower_bearer = send_raw_http(
+        port,
+        "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: bearer s3cr+t/tok=1%2\r\nConnection: close\r\n\r\n",
+    );
+    assert!(lower_bearer.starts_with("HTTP/1.1 200 OK"), "{lower_bearer}");
+
+    // 7) Ronda 2 #9a: HEAD /health -> 200 sin body, POST -> 405 con Allow: GET, HEAD
+    let head_resp = send_raw_http(
+        port,
+        "HEAD /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(head_resp.starts_with("HTTP/1.1 200 OK"), "{head_resp}");
+    assert_eq!(head_resp.split("\r\n\r\n").nth(1).unwrap_or("x"), "");
+    let post_resp = send_raw_http(
+        port,
+        "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed"), "{post_resp}");
+    assert!(post_resp.contains("Allow: GET, HEAD\r\n"), "{post_resp}");
+
+    // 8) Ronda 2 #1: Security headers + esc() contra DOM XSS en HTML del dashboard
+    let html_resp = send_raw_http(
+        port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer s3cr+t/tok=1%2\r\nConnection: close\r\n\r\n",
+    );
+    assert!(html_resp.contains("X-Content-Type-Options: nosniff\r\n"), "{html_resp}");
+    assert!(html_resp.contains("X-Frame-Options: DENY\r\n"), "{html_resp}");
+    assert!(html_resp.contains("Content-Security-Policy:"), "{html_resp}");
+    assert!(html_resp.contains("function esc(s)"), "debe definir esc() contra DOM XSS");
+    assert!(html_resp.contains("${esc(c.kind)}"), "c.kind debe escaparse en HTML");
+    assert!(html_resp.contains("${esc(x.detail)}"), "x.detail debe escaparse en HTML");
+
+    // 9) Ronda 2 #6: petición incompleta (EOF sin \r\n\r\n) -> 400 Bad Request, NO 200 OK
+    let mut partial = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    partial.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    partial.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n").unwrap();
+    partial.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut partial_resp = String::new();
+    partial.read_to_string(&mut partial_resp).unwrap();
+    assert!(partial_resp.starts_with("HTTP/1.1 400 Bad Request"), "{partial_resp}");
+
     drop(_idle1);
     drop(_idle2);
     rt.stop();

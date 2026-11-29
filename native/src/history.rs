@@ -1,4 +1,4 @@
-use crate::model::{clean_tsv, ChunkRecord, NearestBlock, ScanRecord};
+use crate::model::{clean_tsv, ChunkRecord, ContainerHit, HealthFinding, NearestBlock, ScanRecord};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -182,6 +182,13 @@ pub fn serialize_entry(r: &ScanRecord) -> String {
         sb.push_str(&format!("TILE\t{}\t{}\n", clean_tsv(k), v));
     }
 
+    if r.palette_skipped > 0 || r.empty_sections_skipped > 0 {
+        sb.push_str(&format!(
+            "STATS\t{}\t{}\n",
+            r.palette_skipped, r.empty_sections_skipped
+        ));
+    }
+
     for c in &r.chunks {
         sb.push_str(&format!(
             "CHUNK\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\n",
@@ -194,6 +201,39 @@ pub fn serialize_entry(r: &ScanRecord) -> String {
             c.tiles,
             c.hoppers,
             c.spawners
+        ));
+    }
+    for h in &r.containers {
+        sb.push_str(&format!(
+            "CONTAINER\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            clean_tsv(&h.world),
+            h.cx,
+            h.cz,
+            h.x,
+            h.y,
+            h.z,
+            clean_tsv(&h.kind),
+            h.count,
+            h.nested_count
+        ));
+    }
+    for f in &r.findings {
+        let sx = f.x.map(|v| v.to_string()).unwrap_or_default();
+        let sy = f.y.map(|v| v.to_string()).unwrap_or_default();
+        let sz = f.z.map(|v| v.to_string()).unwrap_or_default();
+        sb.push_str(&format!(
+            "FINDING\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\n",
+            clean_tsv(&f.severity),
+            clean_tsv(&f.category),
+            clean_tsv(&f.world),
+            f.cx,
+            f.cz,
+            sx,
+            sy,
+            sz,
+            f.nbt_bytes,
+            f.risk_score,
+            clean_tsv(&f.detail)
         ));
     }
     sb
@@ -244,6 +284,10 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
             "TILE" if p.len() >= 3 => {
                 tile_totals.insert(p[1].to_string(), p[2].parse().ok()?);
             }
+            "STATS" if p.len() >= 3 => {
+                rec.palette_skipped = p[1].parse().ok()?;
+                rec.empty_sections_skipped = p[2].parse().ok()?;
+            }
             "CHUNK" if p.len() >= 10 => {
                 rec.chunks.push(ChunkRecord {
                     world: p[1].to_string(),
@@ -255,6 +299,34 @@ pub fn read_entry(path: &PathBuf) -> Option<ScanRecord> {
                     tiles: p[7].parse().ok()?,
                     hoppers: p[8].parse().ok()?,
                     spawners: p[9].parse().ok()?,
+                });
+            }
+            "CONTAINER" if p.len() >= 10 => {
+                rec.containers.push(ContainerHit {
+                    world: p[1].to_string(),
+                    cx: p[2].parse().ok()?,
+                    cz: p[3].parse().ok()?,
+                    x: p[4].parse().ok()?,
+                    y: p[5].parse().ok()?,
+                    z: p[6].parse().ok()?,
+                    kind: p[7].to_string(),
+                    count: p[8].parse().ok()?,
+                    nested_count: p[9].parse().ok()?,
+                });
+            }
+            "FINDING" if p.len() >= 12 => {
+                rec.findings.push(HealthFinding {
+                    severity: p[1].to_string(),
+                    category: p[2].to_string(),
+                    world: p[3].to_string(),
+                    cx: p[4].parse().ok()?,
+                    cz: p[5].parse().ok()?,
+                    x: if p[6].is_empty() { None } else { p[6].parse().ok() },
+                    y: if p[7].is_empty() { None } else { p[7].parse().ok() },
+                    z: if p[8].is_empty() { None } else { p[8].parse().ok() },
+                    nbt_bytes: p[9].parse().ok()?,
+                    risk_score: p[10].parse().ok()?,
+                    detail: p[11].to_string(),
                 });
             }
             _ => {}

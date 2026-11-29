@@ -14,7 +14,8 @@ const TAG_COMPOUND: u8 = 10;
 const TAG_INT_ARRAY: u8 = 11;
 const TAG_LONG_ARRAY: u8 = 12;
 
-const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = 96;
+const MAX_PALETTE_ENTRIES: usize = 4096;
 
 #[derive(Debug, Default)]
 pub struct ChunkBlocksResult {
@@ -451,6 +452,9 @@ fn parse_section<'a>(
                     continue;
                 }
                 let count = len as usize;
+                if count > MAX_PALETTE_ENTRIES {
+                    return Err(format!("palette demasiado grande: {count}"));
+                }
                 if elem_type != TAG_COMPOUND {
                     for _ in 0..count {
                         bs.skip_tag(elem_type, depth + 2)?;
@@ -1089,7 +1093,7 @@ fn scan_item_components(
                 }
                 if elem_type != TAG_COMPOUND {
                     for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
+                        r.skip_tag(elem_type, depth + 2)?;
                     }
                     continue;
                 }
@@ -1101,10 +1105,10 @@ fn scan_item_components(
                         }
                         let sname = r.read_str()?;
                         if sname == "item" && st == TAG_COMPOUND {
-                            let (d, n) = scan_item_stack(r, targets, true, depth + 2)?;
+                            let (d, n) = scan_item_stack(r, targets, true, depth + 3)?;
                             inner += d + n;
                         } else {
-                            r.skip_tag(st, depth + 2)?;
+                            r.skip_tag(st, depth + 3)?;
                         }
                     }
                 }
@@ -1718,7 +1722,7 @@ fn audit_item_components(
                 }
                 if elem_type != TAG_COMPOUND {
                     for _ in 0..(len as usize) {
-                        r.skip_tag(elem_type, depth + 1)?;
+                        r.skip_tag(elem_type, depth + 2)?;
                     }
                     continue;
                 }
@@ -1730,9 +1734,9 @@ fn audit_item_components(
                         }
                         let sname = r.read_str()?;
                         if sname == "item" && st == TAG_COMPOUND {
-                            audit_item_stack(r, rules, true, out, depth + 2)?;
+                            audit_item_stack(r, rules, true, out, depth + 3)?;
                         } else {
-                            r.skip_tag(st, depth + 2)?;
+                            r.skip_tag(st, depth + 3)?;
                         }
                     }
                 }

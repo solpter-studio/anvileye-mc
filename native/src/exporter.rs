@@ -153,6 +153,48 @@ fn append_map(sb: &mut String, name: &str, map: &BTreeMap<String, i64>) {
 
 pub fn to_csv(r: &ScanRecord) -> String {
     let mut sb = String::with_capacity(256);
+    if matches!(r.scan_type.as_str(), "items" | "players") && !r.containers.is_empty() {
+        sb.push_str("world,chunkX,chunkZ,x,y,z,kind,count,nestedCount\n");
+        for h in &r.containers {
+            sb.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{}\n",
+                csv_cell(&h.world),
+                h.cx,
+                h.cz,
+                h.x,
+                h.y,
+                h.z,
+                csv_cell(&h.kind),
+                h.count,
+                h.nested_count
+            ));
+        }
+        return sb;
+    }
+    if matches!(r.scan_type.as_str(), "health" | "audit") && !r.findings.is_empty() {
+        sb.push_str("severity,category,world,chunkX,chunkZ,x,y,z,nbtBytes,riskScore,detail\n");
+        for f in &r.findings {
+            let sx = f.x.map(|v| v.to_string()).unwrap_or_default();
+            let sy = f.y.map(|v| v.to_string()).unwrap_or_default();
+            let sz = f.z.map(|v| v.to_string()).unwrap_or_default();
+            sb.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{:.2},{}\n",
+                csv_cell(&f.severity),
+                csv_cell(&f.category),
+                csv_cell(&f.world),
+                f.cx,
+                f.cz,
+                sx,
+                sy,
+                sz,
+                f.nbt_bytes,
+                f.risk_score,
+                csv_cell(&f.detail)
+            ));
+        }
+        return sb;
+    }
+
     sb.push_str("world,chunkX,chunkZ,count,score,entities,tiles,hoppers,spawners\n");
     for c in &r.chunks {
         sb.push_str(&format!(
@@ -172,9 +214,21 @@ pub fn to_csv(r: &ScanRecord) -> String {
 }
 
 fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    // Neutraliza CSV Formula Injection (Excel/Calc) en celdas de texto que comienzan con =, +, -, @, \t o \r.
+    let neutralized;
+    let val = if s
+        .as_bytes()
+        .first()
+        .is_some_and(|b| matches!(b, b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r'))
+    {
+        neutralized = format!("'{s}");
+        neutralized.as_str()
     } else {
-        s.to_string()
+        s
+    };
+    if val.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", val.replace('"', "\"\""))
+    } else {
+        val.to_string()
     }
 }

@@ -133,3 +133,54 @@ fn exporter_to_csv_quotes_newlines_carriage_returns_and_quotes_rfc4180() {
         "{csv}"
     );
 }
+
+#[test]
+fn exporter_csv_exports_containers_findings_and_neutralizes_formula_injection() {
+    use crate::model::{ContainerHit, HealthFinding};
+
+    let items_rec = ScanRecord {
+        scan_id: "itmcsv".into(),
+        scan_type: "players".into(),
+        containers: vec![ContainerHit {
+            world: "world".into(),
+            cx: 0,
+            cz: 0,
+            x: 8,
+            y: -60,
+            z: 8,
+            kind: "=CMD|' /C calc'!A0".into(),
+            count: 10,
+            nested_count: 5,
+        }],
+        ..Default::default()
+    };
+    let items_csv = exporter::to_csv(&items_rec);
+    assert!(items_csv.starts_with("world,chunkX,chunkZ,x,y,z,kind,count,nestedCount\n"), "{items_csv}");
+    assert!(items_csv.contains("'=CMD|' /C calc'!A0"), "{items_csv}");
+
+    let audit_rec = ScanRecord {
+        scan_id: "audcsv".into(),
+        scan_type: "audit".into(),
+        findings: vec![HealthFinding {
+            severity: "CRITICAL".into(),
+            category: "banned_item".into(),
+            world: "+badworld".into(),
+            cx: 1,
+            cz: 2,
+            x: Some(16),
+            y: Some(64),
+            z: Some(32),
+            nbt_bytes: 0,
+            risk_score: 200.0,
+            detail: "@evil,detail".into(),
+        }],
+        ..Default::default()
+    };
+    let audit_csv = exporter::to_csv(&audit_rec);
+    assert!(
+        audit_csv.starts_with("severity,category,world,chunkX,chunkZ,x,y,z,nbtBytes,riskScore,detail\n"),
+        "{audit_csv}"
+    );
+    assert!(audit_csv.contains("'+badworld"), "{audit_csv}");
+    assert!(audit_csv.contains("\"'@evil,detail\""), "{audit_csv}");
+}

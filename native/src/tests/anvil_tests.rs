@@ -1088,4 +1088,71 @@ fn anvil_audit_detects_banned_overmax_enchant_conflicts_illegal_stacks_and_potio
     assert!(exp.contains("\"category\":\"illegal_stack\""), "{exp}");
     assert!(exp.contains("\"category\":\"illegal_potion\""), "{exp}");
     assert!(exp.contains("\"category\":\"banned_item\""), "{exp}");
+
+    // Verifica que containers/findings persisten tras recargar historial de disco + sync_history restaura totalScans
+    let mut eng2 = EngineState::default();
+    eng2.init(data_dir.to_str().unwrap(), "");
+    let reloaded = eng2.history.find("aud00001").expect("aud00001 recargado");
+    assert_eq!(reloaded.findings.len(), 6);
+    assert_eq!(reloaded.findings[0].severity, "CRITICAL");
+    let ov = crate::web::render_overview_json(&eng2.metrics.data.lock().unwrap());
+    assert!(ov.contains("\"totalScans\":1"), "{ov}");
+}
+
+#[test]
+fn anvil_redteam_truncated_mca_palette_cap_audit_no_double_count_and_usercache_escapes() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-redteam");
+    let ow = tmp.path().join("world");
+    let rdir = ow.join("region");
+    fs::create_dir_all(&rdir).unwrap();
+
+    // 1) Archivos .mca truncados (0 B y 100 B) deben reportarse en health y blocks
+    fs::write(rdir.join("r.7.7.mca"), b"").unwrap();
+    fs::write(rdir.join("r.7.8.mca"), vec![0u8; 100]).unwrap();
+    // Chunk válido + chunk corrupto en r.0.0.mca para verificar que audit NO cuenta el corrupto en chunksScanned
+    let ok_chunk = build_region_chunk_nbt(0, 0, &[], &[], false);
+    write_mca(
+        &rdir,
+        0,
+        0,
+        &[
+            (0, 0, 2, ok_chunk, false),
+            (1, 0, 9, b"corrupt".to_vec(), false),
+        ],
+    );
+
+    let req_h = OfflineRequest::parse_tsv(&format!("mode\thealth\nworld\tworld\t{}\n", ow.display())).unwrap();
+    let out_h = run_offline_scan(&req_h, &EngineConfig::default(), "rt000001".into()).unwrap();
+    let sum = out_h.health_summary.unwrap();
+    assert_eq!(sum.corrupt_count, 3, "2 .mca truncados + 1 chunk corrupto");
+    assert!(out_h.record.findings.iter().any(|f| f.detail.contains("truncado")));
+
+    let req_a = OfflineRequest::parse_tsv(&format!("mode\taudit\nworld\tworld\t{}\n", ow.display())).unwrap();
+    let out_a = run_offline_scan(&req_a, &EngineConfig::default(), "rt000002".into()).unwrap();
+    assert_eq!(out_a.record.chunks_scanned, 1, "chunk corrupto no debe sumarse a chunksScanned");
+    assert_eq!(out_a.corrupt_chunks, 3);
+
+    // 2) Amplificación de palette (>4096 entradas) rechazada de inmediato
+    let mut bad_pal = NbtBuf::new_root();
+    bad_pal.tag_list_start("sections", 10, 1);
+    bad_pal.tag_byte("Y", 0);
+    bad_pal.tag_compound_start("block_states");
+    bad_pal.tag_list_start("palette", 10, 5000);
+    for _ in 0..5000 {
+        bad_pal.end(); // compound vacío
+    }
+    bad_pal.end(); // block_states
+    bad_pal.end(); // section
+    let err = parse_chunk_blocks(&bad_pal.finish(), &["minecraft:stone".into()], 0, 0, -64, 64, 0.0, 0.0, 0.0)
+        .unwrap_err();
+    assert!(err.contains("palette demasiado grande"), "{err}");
+
+    // 3) parse_usercache_json con llaves `{}` dentro de strings y escapes \u003c
+    let ucache = r#"[{"name":"Evil{Brace}Name\u003c1\u003e","uuid":"11111111-2222-3333-4444-555555555555"}]"#;
+    let parsed = crate::anvil::parse_usercache_json(ucache);
+    assert_eq!(
+        parsed.get("11111111-2222-3333-4444-555555555555").map(String::as_str),
+        Some("Evil{Brace}Name<1>")
+    );
 }
