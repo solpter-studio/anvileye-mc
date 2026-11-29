@@ -455,6 +455,17 @@ fn parse_section<'a>(
                 if count > MAX_PALETTE_ENTRIES {
                     return Err(format!("palette demasiado grande: {count}"));
                 }
+                // MC 26.3+ (DataVersion 5023+) usa TAG_LIST(TAG_STRING) cuando todos los estados son por defecto,
+                // o TAG_LIST(TAG_COMPOUND) heterogéneo con clave "" (default) / "id" (con propiedades),
+                // mientras MC 1.18-26.2 usa TAG_LIST(TAG_COMPOUND) con clave "Name".
+                if elem_type == TAG_STRING {
+                    palette_matches.reserve(count);
+                    for _ in 0..count {
+                        let block_name = bs.read_str()?;
+                        palette_matches.push(matches_item_target(block_name, targets));
+                    }
+                    continue;
+                }
                 if elem_type != TAG_COMPOUND {
                     for _ in 0..count {
                         bs.skip_tag(elem_type, depth + 2)?;
@@ -470,15 +481,9 @@ fn parse_section<'a>(
                             break;
                         }
                         let pname = bs.read_str()?;
-                        if pname == "Name" && pt == TAG_STRING {
+                        if matches!(pname, "Name" | "id" | "") && pt == TAG_STRING {
                             let block_name = bs.read_str()?;
-                            matched = targets.iter().any(|t| {
-                                t.eq_ignore_ascii_case(block_name)
-                                    || (!block_name.contains(':')
-                                        && t.eq_ignore_ascii_case(&format!(
-                                            "minecraft:{block_name}"
-                                        )))
-                            });
+                            matched = matches_item_target(block_name, targets);
                         } else {
                             bs.skip_tag(pt, depth + 3)?;
                         }
@@ -1936,6 +1941,7 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
     let name = id.strip_prefix("minecraft:").unwrap_or(id);
     if name.ends_with("shulker_box")
         || name.ends_with("_sword")
+        || name.ends_with("_spear")
         || name.ends_with("_pickaxe")
         || name.ends_with("_axe")
         || name.ends_with("_shovel")
@@ -1945,6 +1951,7 @@ fn vanilla_max_stack_size(id: &str) -> i64 {
         || name.ends_with("_leggings")
         || name.ends_with("_boots")
         || name.ends_with("_horse_armor")
+        || name.ends_with("_nautilus_armor")
         || name.ends_with("_bed")
         || name.ends_with("_boat")
         || name.ends_with("_raft")

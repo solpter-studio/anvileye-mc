@@ -9,8 +9,21 @@ de chunks, historial, diff, clusters BFS, heatmap 2D, watch, webhooks,
 Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamente
 como adaptador fino de Bukkit/Paper/Folia.
 
-> Estado: **v0.9.0**, probado en Paper 1.21.11 con Java 21 (**115 tests
-> unitarios** + integración real en Paper).
+> Estado: **v0.9.0**, **JAR universal** probado en **Paper 1.21.11 (Java 21)**,
+> **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**119 tests
+> unitarios** + integración real en las 4 versiones).
+
+## Compatibilidad verificada (`1.21.11` en adelante)
+
+Un único JAR compilado en bytecode Java 21 (`api-version: '1.21'`, `folia-supported: true`) funciona sin recompilar en toda la familia moderna:
+
+| Versión Paper | Java | Formato Anvil / Jugadores soportado | Estado |
+|---|---|---|---|
+| **Paper 1.21.11** (build 132) | Java 21+ | `region/` + `DIM-1/` + `DIM1/`, `playerdata/*.dat`, `palette` `Name`, Zlib y LZ4 | **Verificado** |
+| **Paper 26.1.2** (build 74) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, Zlib y LZ4 | **Verificado** |
+| **Paper 26.2** (build 135) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, Zlib y LZ4 | **Verificado** |
+| **Paper 26.3** (build 270) | Java 25 | `dimensions/minecraft/<dim>/`, `players/data/*.dat`, `palette` `TAG_STRING` y heterogéneo (`""`/`"id"`), DataVersion 5023 | **Verificado** |
+| **Folia 1.21.11 – 26.3+** | Java 21/25 | `GlobalRegionScheduler` + modo `--offline` 100 % en hilos Rust | **Soportado** |
 
 ## Qué hace
 

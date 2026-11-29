@@ -1156,3 +1156,134 @@ fn anvil_redteam_truncated_mca_palette_cap_audit_no_double_count_and_usercache_e
         Some("Evil{Brace}Name<1>")
     );
 }
+
+#[test]
+fn mc_26_3_string_palette_heterogeneous_palette_dimensions_and_players_data() {
+    let _guard = OFFLINE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 1) Chunk formato MC 26.3 (DataVersion 5023):
+    //    - Sección Y=-4: TAG_LIST(TAG_STRING) con 3 bloques (todos estado por defecto)
+    //    - Sección Y=-3: TAG_LIST(TAG_COMPOUND) heterogéneo con {"": "minecraft:diamond_block"} y {"id": "minecraft:oak_stairs"}
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 5023);
+    b.tag_list_start("sections", 10, 2);
+
+    // Sección Y=-4: palette = LIST(TAG_STRING)
+    b.tag_byte("Y", -4);
+    b.tag_compound_start("block_states");
+    b.tag_list_start("palette", 8, 3);
+    b.str("minecraft:air");
+    b.str("minecraft:bedrock");
+    b.str("minecraft:diamond_block");
+    let mut idx_str = [0usize; 4096];
+    idx_str[(4 << 8) | 0] = 2; // (0, -60, 0)
+    idx_str[(4 << 8) | 1] = 2; // (1, -60, 0)
+    b.tag_long_array("data", &pack_block_indices(3, &idx_str));
+    b.end(); // block_states
+    b.end(); // section
+
+    // Sección Y=-3: palette heterogénea 26.3 (clave "" y clave "id")
+    b.tag_byte("Y", -3);
+    b.tag_compound_start("block_states");
+    b.tag_list_start("palette", 10, 3);
+    b.tag_str("", "minecraft:air");
+    b.end();
+    b.tag_str("", "minecraft:diamond_block");
+    b.end();
+    b.tag_str("id", "minecraft:oak_stairs");
+    b.end();
+    let mut idx_het = [0usize; 4096];
+    idx_het[0] = 1; // diamond_block en (0, -48, 0)
+    idx_het[1] = 2; // oak_stairs en (1, -48, 0)
+    idx_het[2] = 2; // oak_stairs en (2, -48, 0)
+    b.tag_long_array("data", &pack_block_indices(3, &idx_het));
+    b.end(); // block_states
+    b.end(); // section
+    let chunk_26_3 = b.finish();
+
+    let res_dia = parse_chunk_blocks(
+        &chunk_26_3,
+        &["minecraft:diamond_block".into()],
+        0,
+        0,
+        -64,
+        128,
+        0.0,
+        -60.0,
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(res_dia.count, 3);
+    let res_stairs = parse_chunk_blocks(
+        &chunk_26_3,
+        &["minecraft:oak_stairs".into()],
+        0,
+        0,
+        -64,
+        128,
+        0.0,
+        -60.0,
+        0.0,
+    )
+    .unwrap();
+    assert_eq!(res_stairs.count, 2);
+
+    // 2) Layout de carpetas MC 26.1+ / 26.3+:
+    //    <server>/world/dimensions/minecraft/overworld/region/r.0.0.mca
+    //    <server>/world/players/data/<uuid>.dat
+    //    <server>/usercache.json
+    let tmp = TempDir::new("mc26-layout");
+    let world_root = tmp.path().join("world");
+    let ow_dim = world_root.join("dimensions/minecraft/overworld");
+    let players_dir = world_root.join("players/data");
+    fs::create_dir_all(&players_dir).unwrap();
+    write_mca(&ow_dim.join("region"), 0, 0, &[(0, 0, 2, chunk_26_3, false)]);
+
+    assert_eq!(resolve_dim_dir(&world_root), ow_dim);
+    assert_eq!(resolve_dim_dir(&ow_dim), ow_dim);
+
+    let uuid = "26262626-0000-0000-0000-000000000001";
+    // Jugador con 10 netherite y 2 diamond_spear apiladas (ilegal en 1.21.11/26.x)
+    let mut pb = NbtBuf::new_root();
+    pb.tag_str("Dimension", "minecraft:overworld");
+    pb.tag_list_start("Inventory", 10, 2);
+    pb.tag_str("id", "minecraft:netherite_ingot");
+    pb.tag_int("count", 10);
+    pb.end();
+    pb.tag_str("id", "minecraft:diamond_spear");
+    pb.tag_int("count", 2);
+    pb.end();
+    fs::write(
+        players_dir.join(format!("{uuid}.dat")),
+        compress_bytes(1, &pb.finish()),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("usercache.json"),
+        format!(r#"[{{"name":"Player26","uuid":"{uuid}"}}]"#),
+    )
+    .unwrap();
+
+    // Pasando ow_dim (como hace Paper 26.3 en world.getWorldFolder()) SIN server_dir:
+    // debe subir hasta world/players/data y hasta <server>/usercache.json!
+    let req_p = OfflineRequest::parse_tsv(&format!(
+        "mode\tplayers\ntargets\tminecraft:netherite_ingot\nworld\tworld\t{}\n",
+        ow_dim.display()
+    ))
+    .unwrap();
+    let out_p = run_offline_scan(&req_p, &EngineConfig::default(), "p2600001".into()).unwrap();
+    assert_eq!(out_p.players_scanned, 1);
+    assert_eq!(out_p.record.total, 10);
+    assert_eq!(out_p.record.containers[0].kind, "PLAYER:Player26:Inventory");
+
+    let req_a = OfflineRequest::parse_tsv(&format!(
+        "mode\taudit\ninclude_players\ttrue\nworld\tworld\t{}\n",
+        ow_dim.display()
+    ))
+    .unwrap();
+    let out_a = run_offline_scan(&req_a, &EngineConfig::default(), "a2600001".into()).unwrap();
+    let sum = out_a.audit_summary.unwrap();
+    assert_eq!(sum.players_scanned, 1);
+    assert_eq!(sum.stack_count, 1);
+    assert!(out_a.record.findings[0].detail.contains("diamond_spear"));
+}

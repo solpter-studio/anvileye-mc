@@ -268,10 +268,15 @@ pub fn cancel_active() -> bool {
     false
 }
 
-/// Resuelve la carpeta de dimensión (`region/` puede vivir en la raíz, `DIM-1/` o `DIM1/`).
+/// Resuelve la carpeta de dimensión compatible con MC 1.21.x (`region/`, `DIM-1/`, `DIM1/`)
+/// y MC 26.1+ / 26.3+ (`dimensions/minecraft/<dim>/region/`).
 pub fn resolve_dim_dir(world_dir: &Path) -> PathBuf {
     if world_dir.join("region").is_dir() {
         return world_dir.to_path_buf();
+    }
+    let dim_26_ow = world_dir.join("dimensions").join("minecraft").join("overworld");
+    if dim_26_ow.join("region").is_dir() {
+        return dim_26_ow;
     }
     let dim_nether = world_dir.join("DIM-1");
     if dim_nether.join("region").is_dir() {
@@ -1478,34 +1483,59 @@ struct PlayerFileJob {
     default_world: String,
 }
 
+/// Descubre archivos de jugadores en MC 1.21.x (`<world>/playerdata/*.dat`)
+/// y MC 26.1+ / 26.3+ (`<world_root>/players/data/*.dat`, subiendo desde `dimensions/<ns>/<dim>`).
 fn discover_player_files(req: &OfflineRequest) -> Vec<PlayerFileJob> {
-    let mut seen = BTreeSet::new();
+    let mut seen_dirs = BTreeSet::new();
+    let mut seen_uuids = BTreeSet::new();
     let mut out = Vec::new();
+
     for (world_name, world_path) in &req.worlds {
-        let pdir = world_path.join("playerdata");
-        let Ok(entries) = fs::read_dir(&pdir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
+        let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+        candidate_dirs.push(world_path.join("playerdata"));
+        candidate_dirs.push(world_path.join("players").join("data"));
+        // En Paper 26.1+, world.getWorldFolder() apunta a <world_root>/dimensions/<ns>/<dim>;
+        // subimos hasta 4 niveles buscando <world_root>/players/data o <world_root>/playerdata.
+        let mut anc = world_path.parent();
+        for _ in 0..4 {
+            let Some(dir) = anc else { break };
+            candidate_dirs.push(dir.join("players").join("data"));
+            candidate_dirs.push(dir.join("playerdata"));
+            anc = dir.parent();
+        }
+
+        for pdir in candidate_dirs {
+            if !pdir.is_dir() {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            let canon = fs::canonicalize(&pdir).unwrap_or_else(|_| pdir.clone());
+            if !seen_dirs.insert(canon) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&pdir) else {
                 continue;
             };
-            if !name.ends_with(".dat") || name.ends_with("_old.dat") {
-                continue;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.ends_with(".dat") || name.ends_with("_old.dat") {
+                    continue;
+                }
+                let uuid = name.trim_end_matches(".dat").to_ascii_lowercase();
+                if uuid.is_empty() || !seen_uuids.insert(uuid.clone()) {
+                    continue;
+                }
+                out.push(PlayerFileJob {
+                    uuid,
+                    path,
+                    default_world: world_name.clone(),
+                });
             }
-            let uuid = name.trim_end_matches(".dat").to_ascii_lowercase();
-            if uuid.is_empty() || !seen.insert(uuid.clone()) {
-                continue;
-            }
-            out.push(PlayerFileJob {
-                uuid,
-                path,
-                default_world: world_name.clone(),
-            });
         }
     }
     out.sort_by(|a, b| a.uuid.cmp(&b.uuid));
@@ -1518,8 +1548,11 @@ fn load_usercache(req: &OfflineRequest) -> BTreeMap<String, String> {
         candidates.push(sd.join("usercache.json"));
     }
     for (_, wp) in &req.worlds {
-        if let Some(parent) = wp.parent() {
-            candidates.push(parent.join("usercache.json"));
+        let mut anc = wp.parent();
+        for _ in 0..5 {
+            let Some(dir) = anc else { break };
+            candidates.push(dir.join("usercache.json"));
+            anc = dir.parent();
         }
     }
     for path in candidates {
