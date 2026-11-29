@@ -51,6 +51,7 @@ fn history_full_roundtrip_all_fields() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     store.record(rec.clone(), tmp.path(), 10);

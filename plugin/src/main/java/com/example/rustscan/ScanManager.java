@@ -455,7 +455,7 @@ public final class ScanManager {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "RustScan/0.7.0")
+                    .header("User-Agent", "RustScan/0.8.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             tlsClient.sendAsync(req, HttpResponse.BodyHandlers.discarding())

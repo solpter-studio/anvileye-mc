@@ -102,7 +102,7 @@ class ScanCommandTest {
         when(manager.historyIds()).thenReturn(List.of("aa112233", "bb445566"));
 
         List<String> root = command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"h"});
-        assertEquals(List.of("heatmap", "help", "history"), root);
+        assertEquals(List.of("health", "heatmap", "help", "history"), root);
 
         List<String> diffArg1 = command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"diff", "aa"});
         assertEquals(List.of("aa112233"), diffArg1);
@@ -391,7 +391,7 @@ class ScanCommandTest {
 
             // /rscan offline sin subcomando muestra uso
             offlineCmd.onCommand(op, bukkitCmd, "rscan", new String[]{"offline"});
-            verify(op).sendMessage(contains("Uso: /rscan offline <blocks|entities|lag>"));
+            verify(op).sendMessage(contains("Uso: /rscan offline <blocks|entities|lag|items|health>"));
 
             // 1. /rscan offline blocks minecraft:stone all --save --export
             offlineCmd.onCommand(op, bukkitCmd, "rscan",
@@ -419,9 +419,67 @@ class ScanCommandTest {
         verify(op).sendMessage("§7Radio máximo offline permitido: 512. Se usará 512.");
 
         // Tab-complete para offline
-        assertEquals(List.of("blocks", "entities", "lag"),
+        assertEquals(List.of("blocks", "entities", "health", "items", "lag"),
                 command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"offline", ""}));
         assertEquals(List.of("all"),
                 command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"offline", "lag", "a"}));
+        assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"items", "minecraft:diamond", "--"})
+                .contains("--min"));
+        assertTrue(command.onTabComplete(op, bukkitCmd, "rscan", new String[]{"health", "all", "--"})
+                .contains("--bloat-kb"));
+    }
+
+    @Test
+    void itemsAndHealthCommandsBuildOfflineRequestsAndValidateFlags() {
+        CommandSender op = mock(CommandSender.class);
+        when(op.hasPermission(anyString())).thenReturn(true);
+
+        World world = mock(World.class);
+        when(world.getName()).thenReturn("world");
+        when(world.getSpawnLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+        when(world.getWorldFolder()).thenReturn(new java.io.File("/tmp/fake-world"));
+
+        ArgumentCaptor<String> reqCap = ArgumentCaptor.forClass(String.class);
+        when(manager.startOffline(eq(op), reqCap.capture(), anyList(), anyString())).thenReturn(true);
+
+        ScanCommand cmd = new ScanCommand(
+                plugin,
+                () -> List.of("minecraft:stone"),
+                () -> List.of("minecraft:netherite_ingot"),
+                m -> mock(org.bukkit.block.data.BlockData.class),
+                m -> true,
+                m -> true);
+
+        try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+
+            // Sin argumento muestra uso
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items"});
+            verify(op).sendMessage(contains("Uso: /rscan offline items"));
+
+            // Flags sin valor devuelven error claro
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items", "diamond", "--min"});
+            verify(op).sendMessage("§cFalta el valor de --min.");
+            cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"health", "--bloat-kb"});
+            verify(op).sendMessage("§cFalta el valor de --bloat-kb.");
+
+            // Happy paths: /rscan items diamond all --min 32 --export y /rscan offline health 4 --bloat-kb 128
+            cmd.onCommand(op, bukkitCmd, "rscan",
+                    new String[]{"items", "diamond", "all", "--min", "32", "--export"});
+            cmd.onCommand(op, bukkitCmd, "rscan",
+                    new String[]{"offline", "health", "4", "--bloat-kb", "128"});
+        }
+
+        List<String> reqs = reqCap.getAllValues();
+        assertEquals(2, reqs.size());
+        assertTrue(reqs.get(0).contains("mode\titems\n"), reqs.get(0));
+        assertTrue(reqs.get(0).contains("targets\tminecraft:diamond\n"), reqs.get(0));
+        assertTrue(reqs.get(0).contains("min_count\t32\n"), reqs.get(0));
+        assertTrue(reqs.get(0).contains("auto_export\ttrue\n"), reqs.get(0));
+
+        assertTrue(reqs.get(1).contains("mode\thealth\n"), reqs.get(1));
+        assertTrue(reqs.get(1).contains("radius\t4\n"), reqs.get(1));
+        assertTrue(reqs.get(1).contains("bloat_kb\t128\n"), reqs.get(1));
     }
 }

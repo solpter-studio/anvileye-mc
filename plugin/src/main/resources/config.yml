@@ -39,3 +39,10 @@ offline:
   threads: 4
   max-radius: 512
   save-before-scan: false
+health:
+  bloat-kb: 256
+  tile-bloat-kb: 64
+  entity-threshold: 50
+  tile-threshold: 32
+  hopper-threshold: 16
+  score-threshold: 50.0

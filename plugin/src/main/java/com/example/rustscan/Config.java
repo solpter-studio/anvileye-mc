@@ -65,6 +65,12 @@ public final class Config {
         append(sb, "metrics_port", clamp(c.getInt("metrics.port", 9125), 1024, 65535));
         append(sb, "metrics_path", normalizeMetricsPath(c.getString("metrics.path", "/metrics")));
         append(sb, "offline_threads", offlineThreads);
+        append(sb, "health_bloat_kb", Math.max(1, c.getInt("health.bloat-kb", 256)));
+        append(sb, "health_tile_bloat_kb", Math.max(1, c.getInt("health.tile-bloat-kb", 64)));
+        append(sb, "health_entity_threshold", Math.max(1, c.getInt("health.entity-threshold", 50)));
+        append(sb, "health_tile_threshold", Math.max(1, c.getInt("health.tile-threshold", 32)));
+        append(sb, "health_hopper_threshold", Math.max(1, c.getInt("health.hopper-threshold", 16)));
+        append(sb, "health_score_threshold", Math.max(1.0, c.getDouble("health.score-threshold", 50.0)));
         this.nativeTsv = sb.toString();
     }
 

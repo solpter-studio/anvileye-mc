@@ -1,4 +1,6 @@
-use crate::model::{ChunkRecord, EngineConfig, NearestBlock, ScanRecord};
+use crate::model::{
+    ChunkRecord, ContainerHit, EngineConfig, HealthFinding, HealthSummary, NearestBlock, ScanRecord,
+};
 use crate::nbt;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +29,8 @@ pub struct OfflineRequest {
     pub origin_z: f64,
     pub y_min: i32,
     pub y_max: i32,
+    pub min_count: i64,
+    pub bloat_kb_override: Option<u64>,
     pub auto_export: bool,
     pub worlds: Vec<(String, PathBuf)>,
 }
@@ -45,6 +49,8 @@ impl OfflineRequest {
         let mut origin_z: f64 = 0.0;
         let mut y_min: i32 = -64;
         let mut y_max: i32 = 320;
+        let mut min_count: i64 = 1;
+        let mut bloat_kb_override: Option<u64> = None;
         let mut auto_export = false;
         let mut worlds = Vec::new();
 
@@ -104,6 +110,20 @@ impl OfflineRequest {
                         .parse::<i32>()
                         .map_err(|_| format!("y_max inválido: {}", p[2]))?;
                 }
+                "min_count" if p.len() >= 2 => {
+                    min_count = p[1]
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| format!("min_count inválido: {}", p[1]))?
+                        .max(1);
+                }
+                "bloat_kb" if p.len() >= 2 => {
+                    let kb = p[1]
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| format!("bloat_kb inválido: {}", p[1]))?;
+                    bloat_kb_override = Some(kb.max(1));
+                }
                 "auto_export" if p.len() >= 2 => auto_export = p[1].trim() == "true",
                 "world" if p.len() >= 3 => {
                     let name = p[1].trim().to_string();
@@ -116,11 +136,13 @@ impl OfflineRequest {
             }
         }
 
-        if !matches!(mode.as_str(), "blocks" | "entities" | "lag") {
+        if !matches!(mode.as_str(), "blocks" | "entities" | "lag" | "items" | "health") {
             return Err(format!("modo offline inválido: {mode}"));
         }
-        if mode == "blocks" && targets.is_empty() {
-            return Err("el escaneo offline de bloques requiere al menos un material".to_string());
+        if matches!(mode.as_str(), "blocks" | "items") && targets.is_empty() {
+            return Err(format!(
+                "el escaneo offline de {mode} requiere al menos un objetivo"
+            ));
         }
         if worlds.is_empty() {
             return Err("el escaneo offline requiere al menos un mundo".to_string());
@@ -130,10 +152,11 @@ impl OfflineRequest {
         }
         if target_label.is_empty() {
             target_label = match mode.as_str() {
-                "blocks" => targets.join(","),
+                "blocks" | "items" => targets.join(","),
                 "entities" => entity_filter
                     .clone()
                     .unwrap_or_else(|| "all".to_string()),
+                "health" => "health".to_string(),
                 _ => "lag".to_string(),
             };
         }
@@ -151,6 +174,8 @@ impl OfflineRequest {
             origin_z,
             y_min,
             y_max,
+            min_count,
+            bloat_kb_override,
             auto_export,
             worlds,
         })
@@ -165,6 +190,8 @@ pub struct OfflineOutcome {
     pub threads_used: usize,
     pub cancelled: bool,
     pub auto_export: bool,
+    pub min_count: i64,
+    pub health_summary: Option<HealthSummary>,
 }
 
 pub struct OfflineProgress {
@@ -300,6 +327,9 @@ struct WorkerAcc {
     entity_totals: BTreeMap<String, i64>,
     tile_totals: BTreeMap<String, i64>,
     chunks: BTreeMap<(String, i32, i32), ChunkRecord>,
+    containers: Vec<ContainerHit>,
+    findings: Vec<HealthFinding>,
+    health: HealthSummary,
 }
 
 impl WorkerAcc {
@@ -315,6 +345,24 @@ impl WorkerAcc {
         };
         if better {
             self.nearest = Some(cand);
+        }
+    }
+
+    fn update_max_chunk_nbt(&mut self, bytes: u64, world: &str, cx: i32, cz: i32) {
+        let better = bytes > self.health.max_chunk_nbt_bytes
+            || (bytes == self.health.max_chunk_nbt_bytes
+                && bytes > 0
+                && (world, cx, cz)
+                    < (
+                        self.health.max_chunk_world.as_str(),
+                        self.health.max_chunk_x,
+                        self.health.max_chunk_z,
+                    ));
+        if better {
+            self.health.max_chunk_nbt_bytes = bytes;
+            self.health.max_chunk_world = world.to_string();
+            self.health.max_chunk_x = cx;
+            self.health.max_chunk_z = cz;
         }
     }
 
@@ -336,6 +384,25 @@ impl WorkerAcc {
         for (k, v) in other.chunks {
             self.chunks.insert(k, v);
         }
+        self.containers.extend(other.containers);
+        self.findings.extend(other.findings);
+        self.health.total_nbt_bytes = self
+            .health
+            .total_nbt_bytes
+            .saturating_add(other.health.total_nbt_bytes);
+        if other.health.max_chunk_nbt_bytes > 0 {
+            self.update_max_chunk_nbt(
+                other.health.max_chunk_nbt_bytes,
+                &other.health.max_chunk_world,
+                other.health.max_chunk_x,
+                other.health.max_chunk_z,
+            );
+        }
+        self.health.corrupt_count += other.health.corrupt_count;
+        self.health.bloat_count += other.health.bloat_count;
+        self.health.dormant_lag_count += other.health.dormant_lag_count;
+        self.health.critical_count += other.health.critical_count;
+        self.health.warn_count += other.health.warn_count;
     }
 }
 
@@ -406,18 +473,48 @@ pub fn run_offline_scan(
         }
     });
 
-    let acc = merged
+    let mut acc = merged
         .into_inner()
         .map_err(|_| "error al consolidar resultados offline".to_string())?;
     let duration_ms = start.elapsed().as_millis() as i64;
     let cancelled = progress.cancel.load(Ordering::Relaxed);
     let regions_done = progress.regions_done.load(Ordering::Relaxed);
 
+    acc.containers.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then(b.nested_count.cmp(&a.nested_count))
+            .then(a.world.cmp(&b.world))
+            .then(a.x.cmp(&b.x))
+            .then(a.y.cmp(&b.y))
+            .then(a.z.cmp(&b.z))
+    });
+    acc.findings.sort_by(|a, b| {
+        let sa = if a.severity == "CRITICAL" { 0u8 } else { 1u8 };
+        let sb = if b.severity == "CRITICAL" { 0u8 } else { 1u8 };
+        sa.cmp(&sb)
+            .then(
+                b.risk_score
+                    .partial_cmp(&a.risk_score)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.world.cmp(&b.world))
+            .then(a.cx.cmp(&b.cx))
+            .then(a.cz.cmp(&b.cz))
+            .then(a.category.cmp(&b.category))
+    });
+
     let total_entities: i64 = acc.entity_totals.values().sum();
-    let result_total = if req.mode == "blocks" {
-        acc.total_blocks
+    let result_total = match req.mode.as_str() {
+        "blocks" | "items" => acc.total_blocks,
+        "health" => acc.findings.len() as i64,
+        _ => total_entities,
+    };
+
+    let health_summary = if req.mode == "health" {
+        Some(acc.health)
     } else {
-        total_entities
+        None
     };
 
     let worlds: Vec<String> = req.worlds.iter().map(|(name, _)| name.clone()).collect();
@@ -438,6 +535,8 @@ pub fn run_offline_scan(
         entity_totals: acc.entity_totals,
         tile_totals: acc.tile_totals,
         chunks: acc.chunks.into_values().collect(),
+        containers: acc.containers,
+        findings: acc.findings,
     };
 
     Ok(OfflineOutcome {
@@ -448,6 +547,8 @@ pub fn run_offline_scan(
         threads_used,
         cancelled,
         auto_export: req.auto_export,
+        min_count: req.min_count,
+        health_summary,
     })
 }
 
@@ -500,9 +601,20 @@ fn process_region(
     let region_dir = job.dim_dir.join("region");
     let region_file = region_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
 
-    if req.mode == "blocks" {
-        process_region_blocks(job, &region_dir, &region_file, req, prog, acc);
-        return;
+    match req.mode.as_str() {
+        "blocks" => {
+            process_region_blocks(job, &region_dir, &region_file, req, prog, acc);
+            return;
+        }
+        "items" => {
+            process_region_items(job, &region_dir, &region_file, req, prog, acc);
+            return;
+        }
+        "health" => {
+            process_region_health(job, &region_dir, &region_file, req, cfg, prog, acc);
+            return;
+        }
+        _ => {}
     }
 
     let mut region_chunks: BTreeMap<(i32, i32), ChunkRecord> = BTreeMap::new();
@@ -617,6 +729,449 @@ fn process_region_blocks(
         );
         Ok(())
     });
+}
+
+fn process_region_items(
+    job: &RegionJob,
+    region_dir: &Path,
+    region_file: &Path,
+    req: &OfflineRequest,
+    prog: &OfflineProgress,
+    acc: &mut WorkerAcc,
+) {
+    let mut region_chunks: BTreeMap<(i32, i32), ChunkRecord> = BTreeMap::new();
+
+    if region_file.is_file() {
+        if let Ok(bytes) = fs::read(region_file) {
+            acc.corrupt_chunks += for_each_chunk(&bytes, region_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                let hits = nbt::parse_chunk_block_entity_items(nbt_bytes, &req.targets, req.min_count)?;
+                let rec = region_chunks
+                    .entry((cx, cz))
+                    .or_insert_with(|| ChunkRecord {
+                        world: job.world.clone(),
+                        x: cx,
+                        z: cz,
+                        ..Default::default()
+                    });
+                for h in hits {
+                    rec.count += h.count;
+                    rec.tiles += 1;
+                    acc.total_blocks += h.count;
+                    let dx = (h.x as f64) - req.origin_x;
+                    let dy = (h.y as f64) - req.origin_y;
+                    let dz = (h.z as f64) - req.origin_z;
+                    acc.update_nearest(NearestBlock {
+                        world: job.world.clone(),
+                        x: h.x,
+                        y: h.y,
+                        z: h.z,
+                        distance: (dx * dx + dy * dy + dz * dz).sqrt(),
+                    });
+                    acc.containers.push(ContainerHit {
+                        world: job.world.clone(),
+                        cx,
+                        cz,
+                        x: h.x,
+                        y: h.y,
+                        z: h.z,
+                        kind: h.kind,
+                        count: h.count,
+                        nested_count: h.nested_count,
+                    });
+                }
+                Ok(())
+            });
+        }
+    }
+
+    let entities_dir = job.dim_dir.join("entities");
+    let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
+    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
+        if let Ok(bytes) = fs::read(&entities_file) {
+            acc.corrupt_chunks += for_each_chunk(&bytes, &entities_dir, job.rx, job.rz, req, prog, |cx, cz, nbt_bytes| {
+                let hits = nbt::parse_chunk_entity_items(nbt_bytes, &req.targets, req.min_count)?;
+                let rec = region_chunks
+                    .entry((cx, cz))
+                    .or_insert_with(|| ChunkRecord {
+                        world: job.world.clone(),
+                        x: cx,
+                        z: cz,
+                        ..Default::default()
+                    });
+                for h in hits {
+                    rec.count += h.count;
+                    rec.entities += 1;
+                    acc.total_blocks += h.count;
+                    let dx = (h.x as f64) - req.origin_x;
+                    let dy = (h.y as f64) - req.origin_y;
+                    let dz = (h.z as f64) - req.origin_z;
+                    acc.update_nearest(NearestBlock {
+                        world: job.world.clone(),
+                        x: h.x,
+                        y: h.y,
+                        z: h.z,
+                        distance: (dx * dx + dy * dy + dz * dz).sqrt(),
+                    });
+                    acc.containers.push(ContainerHit {
+                        world: job.world.clone(),
+                        cx,
+                        cz,
+                        x: h.x,
+                        y: h.y,
+                        z: h.z,
+                        kind: h.kind,
+                        count: h.count,
+                        nested_count: h.nested_count,
+                    });
+                }
+                Ok(())
+            });
+        }
+    }
+
+    let unique = region_chunks.len() as i32;
+    for ((cx, cz), rec) in region_chunks {
+        acc.chunks.insert((job.world.clone(), cx, cz), rec);
+    }
+    acc.chunks_scanned += unique;
+    prog.chunks_scanned.fetch_add(unique, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct HealthChunkInfo {
+    rec: ChunkRecord,
+    nbt_bytes: u64,
+    max_tile_bytes: u64,
+    max_tile_info: Option<(String, i32, i32, i32)>,
+}
+
+fn process_region_health(
+    job: &RegionJob,
+    region_dir: &Path,
+    region_file: &Path,
+    req: &OfflineRequest,
+    cfg: &EngineConfig,
+    prog: &OfflineProgress,
+    acc: &mut WorkerAcc,
+) {
+    let bloat_kb = req.bloat_kb_override.unwrap_or(cfg.health_bloat_kb).max(1);
+    let bloat_bytes = bloat_kb * 1024;
+    let tile_bloat_bytes = cfg.health_tile_bloat_kb.max(1) * 1024;
+
+    let mut per_chunk: BTreeMap<(i32, i32), HealthChunkInfo> = BTreeMap::new();
+    let region_label = format!("region/r.{}.{}.mca", job.rx, job.rz);
+
+    if region_file.is_file() {
+        if let Ok(bytes) = fs::read(region_file) {
+            let errs = for_each_chunk_detailed(
+                &bytes,
+                region_dir,
+                job.rx,
+                job.rz,
+                req,
+                prog,
+                |cx, cz, nbt_bytes| {
+                    let tiles = nbt::parse_chunk_block_entities(nbt_bytes)?;
+                    for (k, v) in tiles.tile_totals {
+                        *acc.tile_totals.entry(k).or_insert(0) += v;
+                    }
+                    let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                        rec: ChunkRecord {
+                            world: job.world.clone(),
+                            x: cx,
+                            z: cz,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
+                    entry.rec.tiles += tiles.tiles;
+                    entry.rec.hoppers += tiles.hoppers;
+                    entry.rec.spawners += tiles.spawners;
+                    if tiles.max_tile_bytes > entry.max_tile_bytes {
+                        entry.max_tile_bytes = tiles.max_tile_bytes;
+                        entry.max_tile_info = tiles.max_tile_info;
+                    }
+                    Ok(())
+                },
+            );
+            acc.corrupt_chunks += errs.len() as i32;
+            for (cx, cz, reason) in errs {
+                let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                    rec: ChunkRecord {
+                        world: job.world.clone(),
+                        x: cx,
+                        z: cz,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                entry.rec.score += 1000.0;
+                acc.health.corrupt_count += 1;
+                acc.health.critical_count += 1;
+                acc.findings.push(HealthFinding {
+                    severity: "CRITICAL".to_string(),
+                    category: "corrupt".to_string(),
+                    world: job.world.clone(),
+                    cx,
+                    cz,
+                    x: None,
+                    y: None,
+                    z: None,
+                    nbt_bytes: 0,
+                    risk_score: 1000.0,
+                    detail: format!("chunk corrupto ({region_label}: {reason})"),
+                });
+            }
+        }
+    }
+
+    let entities_dir = job.dim_dir.join("entities");
+    let entities_file = entities_dir.join(format!("r.{}.{}.mca", job.rx, job.rz));
+    let entities_label = format!("entities/r.{}.{}.mca", job.rx, job.rz);
+
+    if entities_file.is_file() && !prog.cancel.load(Ordering::Relaxed) {
+        if let Ok(bytes) = fs::read(&entities_file) {
+            let errs = for_each_chunk_detailed(
+                &bytes,
+                &entities_dir,
+                job.rx,
+                job.rz,
+                req,
+                prog,
+                |cx, cz, nbt_bytes| {
+                    let ents = nbt::parse_chunk_entities(nbt_bytes, None)?;
+                    for (k, v) in ents.entity_totals {
+                        *acc.entity_totals.entry(k).or_insert(0) += v;
+                    }
+                    let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                        rec: ChunkRecord {
+                            world: job.world.clone(),
+                            x: cx,
+                            z: cz,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    entry.nbt_bytes = entry.nbt_bytes.saturating_add(nbt_bytes.len() as u64);
+                    entry.rec.entities += ents.entities;
+                    Ok(())
+                },
+            );
+            acc.corrupt_chunks += errs.len() as i32;
+            for (cx, cz, reason) in errs {
+                let entry = per_chunk.entry((cx, cz)).or_insert_with(|| HealthChunkInfo {
+                    rec: ChunkRecord {
+                        world: job.world.clone(),
+                        x: cx,
+                        z: cz,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                entry.rec.score += 1000.0;
+                acc.health.corrupt_count += 1;
+                acc.health.critical_count += 1;
+                acc.findings.push(HealthFinding {
+                    severity: "CRITICAL".to_string(),
+                    category: "corrupt".to_string(),
+                    world: job.world.clone(),
+                    cx,
+                    cz,
+                    x: None,
+                    y: None,
+                    z: None,
+                    nbt_bytes: 0,
+                    risk_score: 1000.0,
+                    detail: format!("entidades corruptas ({entities_label}: {reason})"),
+                });
+            }
+        }
+    }
+
+    let unique = per_chunk.len() as i32;
+    for ((cx, cz), mut info) in per_chunk {
+        acc.health.total_nbt_bytes = acc.health.total_nbt_bytes.saturating_add(info.nbt_bytes);
+        if info.nbt_bytes > 0 {
+            acc.update_max_chunk_nbt(info.nbt_bytes, &job.world, cx, cz);
+        }
+
+        // 1) Bloat de un solo tile entity (book-ban / shulker-ban) o chunk NBT enorme
+        if info.max_tile_bytes >= tile_bloat_bytes {
+            let risk = 500.0 + (info.max_tile_bytes as f64) / 1024.0;
+            info.rec.score += risk;
+            acc.health.bloat_count += 1;
+            acc.health.critical_count += 1;
+            let (tx, ty, tz, detail) = match &info.max_tile_info {
+                Some((kind, x, y, z)) => (
+                    Some(*x),
+                    Some(*y),
+                    Some(*z),
+                    format!(
+                        "NBT tile {:.1} KiB en {} ({},{},{}) [posible book-ban]",
+                        (info.max_tile_bytes as f64) / 1024.0,
+                        kind,
+                        x,
+                        y,
+                        z
+                    ),
+                ),
+                None => (
+                    None,
+                    None,
+                    None,
+                    format!(
+                        "NBT tile {:.1} KiB [posible book-ban]",
+                        (info.max_tile_bytes as f64) / 1024.0
+                    ),
+                ),
+            };
+            acc.findings.push(HealthFinding {
+                severity: "CRITICAL".to_string(),
+                category: "bloat".to_string(),
+                world: job.world.clone(),
+                cx,
+                cz,
+                x: tx,
+                y: ty,
+                z: tz,
+                nbt_bytes: info.max_tile_bytes,
+                risk_score: risk,
+                detail,
+            });
+        } else if info.nbt_bytes >= bloat_bytes {
+            let critical = info.nbt_bytes >= bloat_bytes.saturating_mul(2);
+            let risk = (if critical { 400.0 } else { 150.0 }) + (info.nbt_bytes as f64) / 1024.0;
+            info.rec.score += risk;
+            acc.health.bloat_count += 1;
+            if critical {
+                acc.health.critical_count += 1;
+            } else {
+                acc.health.warn_count += 1;
+            }
+            acc.findings.push(HealthFinding {
+                severity: if critical { "CRITICAL" } else { "WARN" }.to_string(),
+                category: "bloat".to_string(),
+                world: job.world.clone(),
+                cx,
+                cz,
+                x: None,
+                y: None,
+                z: None,
+                nbt_bytes: info.nbt_bytes,
+                risk_score: risk,
+                detail: format!(
+                    "NBT chunk {:.1} KiB (límite {} KiB)",
+                    (info.nbt_bytes as f64) / 1024.0,
+                    bloat_kb
+                ),
+            });
+        }
+
+        // 2) Granjas dormidas / acumulaciones de entidades o hoppers en chunks descargados
+        let lag_score = (info.rec.entities as f64) * cfg.entity_weight
+            + (info.rec.tiles as f64) * cfg.tile_weight
+            + (info.rec.hoppers as f64) * cfg.hopper_weight
+            + (info.rec.spawners as f64) * cfg.spawner_weight;
+        let is_lag_bomb = info.rec.entities >= cfg.health_entity_threshold
+            || info.rec.tiles >= cfg.health_tile_threshold
+            || info.rec.hoppers >= cfg.health_hopper_threshold
+            || lag_score >= cfg.health_score_threshold;
+        if is_lag_bomb {
+            let critical = info.rec.entities >= cfg.health_entity_threshold.saturating_mul(2)
+                || info.rec.tiles >= cfg.health_tile_threshold.saturating_mul(2)
+                || info.rec.hoppers >= cfg.health_hopper_threshold.saturating_mul(2)
+                || lag_score >= cfg.health_score_threshold * 2.0;
+            let risk = lag_score.max(1.0);
+            info.rec.score += risk;
+            acc.health.dormant_lag_count += 1;
+            if critical {
+                acc.health.critical_count += 1;
+            } else {
+                acc.health.warn_count += 1;
+            }
+            acc.findings.push(HealthFinding {
+                severity: if critical { "CRITICAL" } else { "WARN" }.to_string(),
+                category: "dormant_lag".to_string(),
+                world: job.world.clone(),
+                cx,
+                cz,
+                x: None,
+                y: None,
+                z: None,
+                nbt_bytes: info.nbt_bytes,
+                risk_score: risk,
+                detail: format!(
+                    "lag dormido {:.1} (ent {}, tiles {}, hoppers {}, spawners {})",
+                    lag_score,
+                    info.rec.entities,
+                    info.rec.tiles,
+                    info.rec.hoppers,
+                    info.rec.spawners
+                ),
+            });
+        }
+
+        acc.chunks.insert((job.world.clone(), cx, cz), info.rec);
+    }
+    acc.chunks_scanned += unique;
+    prog.chunks_scanned.fetch_add(unique, Ordering::Relaxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn for_each_chunk_detailed<F>(
+    bytes: &[u8],
+    dir: &Path,
+    rx: i32,
+    rz: i32,
+    req: &OfflineRequest,
+    prog: &OfflineProgress,
+    mut handle: F,
+) -> Vec<(i32, i32, String)>
+where
+    F: FnMut(i32, i32, &[u8]) -> Result<(), String>,
+{
+    let mut errors = Vec::new();
+    if bytes.len() < HEADER_BYTES {
+        return errors;
+    }
+    let mut scratch = Vec::with_capacity(32 * 1024);
+
+    for slot in 0..1024usize {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return errors;
+        }
+        let off = slot * 4;
+        let entry = u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        let sector_offset = (entry >> 8) as usize;
+        let sector_count = (entry & 0xff) as usize;
+        if sector_offset == 0 || sector_count == 0 {
+            continue;
+        }
+
+        let local_cx = (slot & 31) as i32;
+        let local_cz = (slot >> 5) as i32;
+        let cx = rx * 32 + local_cx;
+        let cz = rz * 32 + local_cz;
+        if !chunk_in_radius(cx, cz, req.center_cx, req.center_cz, req.radius) {
+            continue;
+        }
+
+        scratch.clear();
+        match decompress_chunk(bytes, dir, sector_offset, cx, cz, &mut scratch) {
+            Ok(()) => {
+                if let Err(reason) = handle(cx, cz, &scratch) {
+                    prog.corrupt_chunks.fetch_add(1, Ordering::Relaxed);
+                    errors.push((cx, cz, reason));
+                }
+            }
+            Err(reason) => {
+                prog.corrupt_chunks.fetch_add(1, Ordering::Relaxed);
+                errors.push((cx, cz, reason));
+            }
+        }
+    }
+    errors
 }
 
 #[allow(clippy::too_many_arguments)]

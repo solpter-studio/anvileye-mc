@@ -89,7 +89,49 @@ pub fn to_json(r: &ScanRecord) -> String {
             c.spawners
         ));
     }
-    sb.push_str("]}");
+    sb.push_str("]");
+    if !r.containers.is_empty() {
+        sb.push_str(",\"containers\":[");
+        for (i, h) in r.containers.iter().enumerate() {
+            if i > 0 {
+                sb.push(',');
+            }
+            sb.push_str(&format!(
+                "{{\"world\":\"{}\",\"chunkX\":{},\"chunkZ\":{},\"x\":{},\"y\":{},\"z\":{},\"kind\":\"{}\",\"count\":{},\"nestedCount\":{}}}",
+                json_escape(&h.world),
+                h.cx,
+                h.cz,
+                h.x,
+                h.y,
+                h.z,
+                json_escape(&h.kind),
+                h.count,
+                h.nested_count
+            ));
+        }
+        sb.push(']');
+    }
+    if !r.findings.is_empty() {
+        sb.push_str(",\"findings\":[");
+        for (i, f) in r.findings.iter().enumerate() {
+            if i > 0 {
+                sb.push(',');
+            }
+            sb.push_str(&format!(
+                "{{\"severity\":\"{}\",\"category\":\"{}\",\"world\":\"{}\",\"chunkX\":{},\"chunkZ\":{},\"nbtBytes\":{},\"riskScore\":{:.2},\"detail\":\"{}\"}}",
+                json_escape(&f.severity),
+                json_escape(&f.category),
+                json_escape(&f.world),
+                f.cx,
+                f.cz,
+                f.nbt_bytes,
+                f.risk_score,
+                json_escape(&f.detail)
+            ));
+        }
+        sb.push(']');
+    }
+    sb.push('}');
     sb
 }
 

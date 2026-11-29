@@ -91,6 +91,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_shutdown(
     _class: JClass,
 ) -> jstring {
     guarded(&mut env, "shutdown", |_| {
+        anvil::cancel_active();
         let mut eng = state::engine().lock().map_err(|_| "lock envenenado")?;
         eng.shutdown();
         Ok("OK\n".to_string())

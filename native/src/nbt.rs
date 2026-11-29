@@ -30,6 +30,18 @@ pub struct ChunkTilesResult {
     pub hoppers: i64,
     pub spawners: i64,
     pub tile_totals: BTreeMap<String, i64>,
+    pub max_tile_bytes: u64,
+    pub max_tile_info: Option<(String, i32, i32, i32)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawContainerHit {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: String,
+    pub count: i64,
+    pub nested_count: i64,
 }
 
 #[derive(Debug, Default)]
@@ -77,6 +89,13 @@ impl<'a> NbtReader<'a> {
     fn read_i32(&mut self) -> Result<i32, String> {
         let b = self.take(4)?;
         Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_f64(&mut self) -> Result<f64, String> {
+        let b = self.take(8)?;
+        Ok(f64::from_be_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
 
     fn read_str(&mut self) -> Result<&'a str, String> {
@@ -608,20 +627,33 @@ fn scan_tiles_compound(
                     continue;
                 }
                 for _ in 0..(len as usize) {
+                    let tile_start = r.pos;
                     let mut id_found: Option<String> = None;
+                    let mut tx = 0i32;
+                    let mut ty = 0i32;
+                    let mut tz = 0i32;
                     loop {
                         let bt = r.read_u8()?;
                         if bt == TAG_END {
                             break;
                         }
                         let bname = r.read_str()?;
-                        if bname == "id" && bt == TAG_STRING {
-                            id_found = Some(normalize_tile_id(r.read_str()?));
-                        } else {
-                            r.skip_tag(bt, depth + 2)?;
+                        match (bname, bt) {
+                            ("id", TAG_STRING) => {
+                                id_found = Some(normalize_tile_id(r.read_str()?));
+                            }
+                            ("x", TAG_INT) => tx = r.read_i32()?,
+                            ("y", TAG_INT) => ty = r.read_i32()?,
+                            ("z", TAG_INT) => tz = r.read_i32()?,
+                            _ => r.skip_tag(bt, depth + 2)?,
                         }
                     }
+                    let tile_bytes = (r.pos - tile_start) as u64;
                     if let Some(tid) = id_found {
+                        if tile_bytes > out.max_tile_bytes {
+                            out.max_tile_bytes = tile_bytes;
+                            out.max_tile_info = Some((tid.clone(), tx, ty, tz));
+                        }
                         out.tiles += 1;
                         if tid == "HOPPER" {
                             out.hoppers += 1;
@@ -709,4 +741,402 @@ fn read_entity_list(
         }
     }
     Ok(())
+}
+
+fn matches_item_target(raw_id: &str, targets: &[String]) -> bool {
+    targets.iter().any(|t| {
+        t.eq_ignore_ascii_case(raw_id)
+            || (!raw_id.contains(':')
+                && t.eq_ignore_ascii_case(&format!("minecraft:{raw_id}")))
+    })
+}
+
+/// Busca ítems objetivo dentro de todos los `block_entities` de un chunk
+/// (cofres, barrels, hoppers, shulkers, bundles, hornos, macetas, atriles, etc.).
+pub fn parse_chunk_block_entity_items(
+    data: &[u8],
+    targets: &[String],
+    min_count: i64,
+) -> Result<Vec<RawContainerHit>, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut hits = Vec::new();
+    scan_block_entity_items_compound(&mut r, targets, min_count.max(1), &mut hits, 0)?;
+    Ok(hits)
+}
+
+fn scan_block_entity_items_compound(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    min_count: i64,
+    hits: &mut Vec<RawContainerHit>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida".to_string());
+    }
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(());
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("block_entities" | "TileEntities", TAG_LIST) => {
+                let elem_type = r.read_u8()?;
+                let len = r.read_i32()?;
+                if len <= 0 {
+                    continue;
+                }
+                if elem_type != TAG_COMPOUND {
+                    for _ in 0..(len as usize) {
+                        r.skip_tag(elem_type, depth + 1)?;
+                    }
+                    continue;
+                }
+                for _ in 0..(len as usize) {
+                    let mut kind = String::new();
+                    let mut x = 0i32;
+                    let mut y = 0i32;
+                    let mut z = 0i32;
+                    let mut direct = 0i64;
+                    let mut nested = 0i64;
+                    loop {
+                        let bt = r.read_u8()?;
+                        if bt == TAG_END {
+                            break;
+                        }
+                        let bname = r.read_str()?;
+                        match (bname, bt) {
+                            ("id", TAG_STRING) => kind = normalize_tile_id(r.read_str()?),
+                            ("x", TAG_INT) => x = r.read_i32()?,
+                            ("y", TAG_INT) => y = r.read_i32()?,
+                            ("z", TAG_INT) => z = r.read_i32()?,
+                            ("Items", TAG_LIST) => {
+                                let (d, n) =
+                                    scan_item_list(r, targets, false, depth + 2)?;
+                                direct += d;
+                                nested += n;
+                            }
+                            ("item" | "RecordItem" | "Book", TAG_COMPOUND) => {
+                                let (d, n) =
+                                    scan_item_stack(r, targets, false, depth + 2)?;
+                                direct += d;
+                                nested += n;
+                            }
+                            _ => r.skip_tag(bt, depth + 2)?,
+                        }
+                    }
+                    let total = direct + nested;
+                    if total >= min_count {
+                        hits.push(RawContainerHit {
+                            x,
+                            y,
+                            z,
+                            kind: if kind.is_empty() {
+                                "CONTAINER".to_string()
+                            } else {
+                                kind
+                            },
+                            count: total,
+                            nested_count: nested,
+                        });
+                    }
+                }
+            }
+            ("Level", TAG_COMPOUND) => {
+                scan_block_entity_items_compound(r, targets, min_count, hits, depth + 1)?;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+/// Busca ítems objetivo en entidades de `entities/r.x.z.mca`
+/// (chest_minecart, hopper_minecart, chest_boat, donkey/mule, item_frame, items tirados, equipamiento).
+pub fn parse_chunk_entity_items(
+    data: &[u8],
+    targets: &[String],
+    min_count: i64,
+) -> Result<Vec<RawContainerHit>, String> {
+    let mut r = NbtReader::new(data);
+    r.read_root_header()?;
+    let mut hits = Vec::new();
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        if name == "Entities" && nt == TAG_LIST {
+            scan_entity_items_list(&mut r, targets, min_count.max(1), &mut hits, 1)?;
+        } else {
+            r.skip_tag(nt, 1)?;
+        }
+    }
+    Ok(hits)
+}
+
+fn scan_entity_items_list(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    min_count: i64,
+    hits: &mut Vec<RawContainerHit>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en Entities".to_string());
+    }
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok(());
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok(());
+    }
+    for _ in 0..(len as usize) {
+        let mut kind = String::new();
+        let mut pos = (0i32, 0i32, 0i32);
+        let mut direct = 0i64;
+        let mut nested = 0i64;
+        loop {
+            let et = r.read_u8()?;
+            if et == TAG_END {
+                break;
+            }
+            let ename = r.read_str()?;
+            match (ename, et) {
+                ("id", TAG_STRING) => kind = normalize_entity_id(r.read_str()?),
+                ("Pos", TAG_LIST) => {
+                    let pt = r.read_u8()?;
+                    let plen = r.read_i32()?;
+                    if pt == TAG_DOUBLE && plen == 3 {
+                        let px = r.read_f64()?;
+                        let py = r.read_f64()?;
+                        let pz = r.read_f64()?;
+                        pos = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+                    } else if plen > 0 {
+                        for _ in 0..(plen as usize) {
+                            r.skip_tag(pt, depth + 2)?;
+                        }
+                    }
+                }
+                ("Items" | "HandItems" | "ArmorItems", TAG_LIST) => {
+                    let (d, n) = scan_item_list(r, targets, false, depth + 2)?;
+                    direct += d;
+                    nested += n;
+                }
+                ("Item", TAG_COMPOUND) => {
+                    let (d, n) = scan_item_stack(r, targets, false, depth + 2)?;
+                    direct += d;
+                    nested += n;
+                }
+                ("equipment", TAG_COMPOUND) => {
+                    loop {
+                        let st = r.read_u8()?;
+                        if st == TAG_END {
+                            break;
+                        }
+                        let _slot_name = r.read_str()?;
+                        if st == TAG_COMPOUND {
+                            let (d, n) = scan_item_stack(r, targets, false, depth + 3)?;
+                            direct += d;
+                            nested += n;
+                        } else {
+                            r.skip_tag(st, depth + 3)?;
+                        }
+                    }
+                }
+                ("Passengers", TAG_LIST) => {
+                    scan_entity_items_list(r, targets, min_count, hits, depth + 1)?;
+                }
+                _ => r.skip_tag(et, depth + 1)?,
+            }
+        }
+        let total = direct + nested;
+        if total >= min_count {
+            hits.push(RawContainerHit {
+                x: pos.0,
+                y: pos.1,
+                z: pos.2,
+                kind: format!(
+                    "ENTITY:{}",
+                    if kind.is_empty() { "UNKNOWN" } else { &kind }
+                ),
+                count: total,
+                nested_count: nested,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn scan_item_list(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    nested: bool,
+    depth: usize,
+) -> Result<(i64, i64), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en lista de ítems".to_string());
+    }
+    let elem_type = r.read_u8()?;
+    let len = r.read_i32()?;
+    if len <= 0 {
+        return Ok((0, 0));
+    }
+    if elem_type != TAG_COMPOUND {
+        for _ in 0..(len as usize) {
+            r.skip_tag(elem_type, depth + 1)?;
+        }
+        return Ok((0, 0));
+    }
+    let mut direct = 0i64;
+    let mut nested_sum = 0i64;
+    for _ in 0..(len as usize) {
+        let (d, n) = scan_item_stack(r, targets, nested, depth + 1)?;
+        direct += d;
+        nested_sum += n;
+    }
+    Ok((direct, nested_sum))
+}
+
+/// Decodifica un ItemStack NBT (MC 1.20.5+ Data Components y legado pre-1.20.5),
+/// entrando recursivamente en shulker boxes (`minecraft:container`) y bundles (`minecraft:bundle_contents`).
+fn scan_item_stack(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    nested: bool,
+    depth: usize,
+) -> Result<(i64, i64), String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en ItemStack".to_string());
+    }
+    let mut item_id: Option<&str> = None;
+    let mut stack_count: i64 = 1;
+    let mut inner_total: i64 = 0;
+
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            break;
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("id", TAG_STRING) => item_id = Some(r.read_str()?),
+            ("count", TAG_INT) => stack_count = (r.read_i32()? as i64).max(0),
+            ("Count", TAG_BYTE) => stack_count = (r.read_i8()? as i64).max(0),
+            ("components", TAG_COMPOUND) => {
+                inner_total += scan_item_components(r, targets, depth + 1)?;
+            }
+            ("tag", TAG_COMPOUND) => {
+                inner_total += scan_legacy_item_tag(r, targets, depth + 1)?;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+
+    let mut direct = 0i64;
+    let mut nested_sum = 0i64;
+
+    if let Some(id) = item_id {
+        if stack_count > 0 && matches_item_target(id, targets) {
+            if nested {
+                nested_sum += stack_count;
+            } else {
+                direct += stack_count;
+            }
+        }
+    }
+    // Si un contenedor (shulker/bundle) está apilado >1 (ilegal/dupe), multiplica su contenido.
+    if inner_total > 0 {
+        nested_sum += inner_total.saturating_mul(stack_count.max(1));
+    }
+
+    Ok((direct, nested_sum))
+}
+
+fn scan_item_components(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    depth: usize,
+) -> Result<i64, String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en components".to_string());
+    }
+    let mut inner = 0i64;
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(inner);
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("minecraft:container" | "container", TAG_LIST) => {
+                let elem_type = r.read_u8()?;
+                let len = r.read_i32()?;
+                if len <= 0 {
+                    continue;
+                }
+                if elem_type != TAG_COMPOUND {
+                    for _ in 0..(len as usize) {
+                        r.skip_tag(elem_type, depth + 1)?;
+                    }
+                    continue;
+                }
+                for _ in 0..(len as usize) {
+                    loop {
+                        let st = r.read_u8()?;
+                        if st == TAG_END {
+                            break;
+                        }
+                        let sname = r.read_str()?;
+                        if sname == "item" && st == TAG_COMPOUND {
+                            let (d, n) = scan_item_stack(r, targets, true, depth + 2)?;
+                            inner += d + n;
+                        } else {
+                            r.skip_tag(st, depth + 2)?;
+                        }
+                    }
+                }
+            }
+            ("minecraft:bundle_contents" | "bundle_contents", TAG_LIST) => {
+                let (d, n) = scan_item_list(r, targets, true, depth + 1)?;
+                inner += d + n;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
+}
+
+fn scan_legacy_item_tag(
+    r: &mut NbtReader<'_>,
+    targets: &[String],
+    depth: usize,
+) -> Result<i64, String> {
+    if depth > MAX_DEPTH {
+        return Err("profundidad NBT excedida en tag legado".to_string());
+    }
+    let mut inner = 0i64;
+    loop {
+        let nt = r.read_u8()?;
+        if nt == TAG_END {
+            return Ok(inner);
+        }
+        let name = r.read_str()?;
+        match (name, nt) {
+            ("BlockEntityTag", TAG_COMPOUND) => {
+                inner += scan_legacy_item_tag(r, targets, depth + 1)?;
+            }
+            ("Items", TAG_LIST) => {
+                let (d, n) = scan_item_list(r, targets, true, depth + 1)?;
+                inner += d + n;
+            }
+            _ => r.skip_tag(nt, depth + 1)?,
+        }
+    }
 }

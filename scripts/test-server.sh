@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.7.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.8.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -21,7 +21,7 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.7.0.jar"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.8.0.jar"
 rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
@@ -68,6 +68,13 @@ offline:
   threads: 4
   max-radius: 512
   save-before-scan: false
+health:
+  bloat-kb: 256
+  tile-bloat-kb: 64
+  entity-threshold: 50
+  tile-threshold: 32
+  hopper-threshold: 16
+  score-threshold: 20.0
 EOF
 
 # Servidor HTTP local para verificar envíos reales de webhook JSON.
@@ -172,6 +179,10 @@ echo "$OW setblock 32 -60 30 minecraft:hopper" >&3
 echo "$OW setblock 40 -60 40 minecraft:chest" >&3
 echo "$OW setblock 4 -60 0 minecraft:oak_stairs[facing=north]" >&3
 echo "$OW setblock 5 -60 0 minecraft:oak_stairs[facing=south]" >&3
+# Inventario real 1.21.11 para probar /rscan offline items (cofre + shulker anidada + hopper)
+echo "$OW item replace block 40 -60 40 container.0 with minecraft:netherite_ingot 16" >&3
+echo "$OW item replace block 40 -60 40 container.1 with minecraft:red_shulker_box[minecraft:container=[{slot:0,item:{id:\"minecraft:netherite_ingot\",count:64}}]]" >&3
+echo "$OW item replace block 30 -60 30 container.0 with minecraft:netherite_ingot 4" >&3
 
 for i in $(seq 1 20); do
     echo "$OW summon minecraft:zombie 5 -60 5 {NoAI:1b,PersistenceRequired:1b}" >&3
@@ -274,6 +285,12 @@ echo "rscan offline lag 2" >&3
 sleep 2
 echo "rscan clusters" >&3
 sleep 1
+echo "rscan offline items minecraft:netherite_ingot all --export" >&3
+sleep 2
+echo "rscan items minecraft:netherite_ingot all --min 10" >&3
+sleep 2
+echo "rscan offline health 2 --bloat-kb 20 --export" >&3
+sleep 2
 
 echo "Probando casos de error y entradas inválidas..."
 echo "rscan blocks material_inexistente 2" >&3
@@ -304,8 +321,8 @@ exec 3>&-
 echo
 echo "=== Resultado de la prueba ==="
 perl -pe 's/\e\[[0-9;]*m//g' console.out \
-    | grep -E "RustScan|Offline \(\.mca\)|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
-    | tail -n 110 || true
+    | grep -E "RustScan|Offline \(\.mca\)|Auditoría|NBT total:|Desglose:|shulker/bundle|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
+    | tail -n 130 || true
 
 echo
 echo "=== Prometheus /metrics (extracto) ==="
@@ -327,7 +344,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.7.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.7.0"
+grep -q "Núcleo RustScan versión 0.8.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 0.8.0"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
@@ -373,7 +390,7 @@ grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no regi
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
-grep -q '"version":"0.7.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.7.0"
+grep -q '"version":"0.8.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.8.0"
 grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 
@@ -390,6 +407,20 @@ grep -q "25 zombie · 7 tile entities · 25 chunks" <<<"$CLEAN" \
     || fail "el escaneo offline de entidades no contó 25 zombis y 7 tile entities en radio 2"
 grep -q "1\. \[0,0\] 30\.0 (ent 30, tiles 0, hoppers 0, spawners 0)" <<<"$CLEAN" \
     || fail "el escaneo offline lag no coincidió con score 30.0 en [0,0]"
+
+# Validaciones de buscador offline de ítems + shulkers y auditoría de salud (.mca)
+grep -q "84 × minecraft:netherite_ingot en 2 contenedores" <<<"$CLEAN" \
+    || fail "offline items no encontró 84 netherite_ingot en 2 contenedores (cofre+shulker y hopper)"
+grep -q "(40, -60, 40) CHEST — 80 ítems (64 en shulker/bundle)" <<<"$CLEAN" \
+    || fail "offline items no detectó los 64 ítems anidados en la shulker del cofre (40,-60,40)"
+grep -q "80 × minecraft:netherite_ingot en 1 contenedor" <<<"$CLEAN" \
+    || fail "--min 10 no filtró el hopper de 4 ítems"
+grep -q "Auditoría de salud:" <<<"$CLEAN" \
+    || fail "offline health no ejecutó la auditoría de salud"
+grep -q "NBT total:" <<<"$CLEAN" \
+    || fail "offline health no reportó el total de NBT"
+grep -Eq "Desglose: corruptos 0 · bloat/book-ban [1-9][0-9]* · lag dormido [1-9][0-9]*" <<<"$CLEAN" \
+    || fail "offline health no detectó bloat (>=20 KiB) y lag dormido (>=20.0)"
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
 test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"
@@ -441,7 +472,7 @@ for path in json_files:
     for key, typ in required.items():
         assert key in data, f"{path}: falta campo obligatorio '{key}'"
         assert isinstance(data[key], typ), f"{path}: '{key}' tipo inválido"
-    assert data["scanId"] and data["type"] in {"blocks", "entities", "lag"}
+    assert data["scanId"] and data["type"] in {"blocks", "entities", "lag", "items", "health"}
     assert len(data["worlds"]) >= 1 and "nearest" in data
     for ch in data["chunks"]:
         for ck in ("world", "chunkX", "chunkZ", "count", "score", "entities", "tiles", "hoppers", "spawners"):

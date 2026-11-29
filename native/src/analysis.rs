@@ -78,7 +78,7 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
         .map(|c| ((c.world.clone(), c.x, c.z), c))
         .collect();
 
-    let is_blocks = a.scan_type == "blocks";
+    let is_blocks = matches!(a.scan_type.as_str(), "blocks" | "items");
     let mut chunk_deltas = Vec::new();
     let all_keys: BTreeSet<(String, i32, i32)> =
         map_a.keys().chain(map_b.keys()).cloned().collect();
@@ -178,7 +178,7 @@ pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_ch
         return out;
     }
 
-    let is_blocks = a.scan_type == "blocks";
+    let is_blocks = matches!(a.scan_type.as_str(), "blocks" | "items");
     for (i, c) in r.chunk_deltas.iter().take(top_chunks).enumerate() {
         let line = if is_blocks {
             format!(
@@ -232,7 +232,7 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
     let mut map: BTreeMap<(String, i32, i32), (&ChunkRecord, f64)> = BTreeMap::new();
     for c in &scan.chunks {
         let value = match scan.scan_type.as_str() {
-            "blocks" => c.count as f64,
+            "blocks" | "items" => c.count as f64,
             "entities" => {
                 if c.score > 0.0 {
                     c.score
@@ -347,7 +347,8 @@ pub fn format_clusters_output(scan: &ScanRecord, clusters: &[ClusterInfo], top_c
         return out;
     }
 
-    let is_blocks = scan.scan_type == "blocks";
+    let is_count = matches!(scan.scan_type.as_str(), "blocks" | "items");
+    let count_unit = if scan.scan_type == "items" { "ítems" } else { "bloques" };
     for (i, c) in clusters.iter().take(top_chunks).enumerate() {
         let span = if c.chunk_count == 1 {
             format!("[{},{}]", c.peak_x, c.peak_z)
@@ -358,13 +359,14 @@ pub fn format_clusters_output(scan: &ScanRecord, clusters: &[ClusterInfo], top_c
             )
         };
         let unit = if c.chunk_count == 1 { "chunk" } else { "chunks" };
-        let line = if is_blocks {
+        let line = if is_count {
             format!(
-                "§7{}. §f{} {} §e{} bloques §7({} {})",
+                "§7{}. §f{} {} §e{} {} §7({} {})",
                 i + 1,
                 c.world,
                 span,
                 c.total_value.round() as i64,
+                count_unit,
                 c.chunk_count,
                 unit
             )
@@ -400,7 +402,7 @@ pub fn render_heatmap(
     let mut by_world: BTreeMap<String, BTreeMap<(i32, i32), (f64, i64, i64)>> = BTreeMap::new();
     for c in &scan.chunks {
         let val = match scan.scan_type.as_str() {
-            "blocks" => c.count as f64,
+            "blocks" | "items" => c.count as f64,
             "entities" => c.entities as f64,
             _ => c.score,
         };

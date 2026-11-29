@@ -112,6 +112,12 @@ class ConfigTest {
         assertTrue(tsv.contains("metrics_port\t9125\n"), tsv);
         assertTrue(tsv.contains("metrics_path\t/metrics\n"), tsv);
         assertTrue(tsv.contains("offline_threads\t4\n"), tsv);
+        assertTrue(tsv.contains("health_bloat_kb\t256\n"), tsv);
+        assertTrue(tsv.contains("health_tile_bloat_kb\t64\n"), tsv);
+        assertTrue(tsv.contains("health_entity_threshold\t50\n"), tsv);
+        assertTrue(tsv.contains("health_tile_threshold\t32\n"), tsv);
+        assertTrue(tsv.contains("health_hopper_threshold\t16\n"), tsv);
+        assertTrue(tsv.contains("health_score_threshold\t50.0\n"), tsv);
     }
 
     @Test

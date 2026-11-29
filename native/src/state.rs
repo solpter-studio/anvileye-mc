@@ -3,7 +3,7 @@ use crate::anvil::OfflineOutcome;
 use crate::exporter;
 use crate::history::HistoryStore;
 use crate::metrics::MetricsRuntime;
-use crate::model::{now_millis, ChunkRecord, EngineConfig, NearestBlock, ScanRecord};
+use crate::model::{now_millis, ChunkRecord, EngineConfig, HealthSummary, NearestBlock, ScanRecord};
 use crate::scanner;
 use crate::watch::WatchEngine;
 use std::collections::BTreeMap;
@@ -124,7 +124,6 @@ impl EngineState {
     }
 
     pub fn shutdown(&mut self) {
-        crate::anvil::cancel_active();
         self.metrics.stop();
         self.active_scans.clear();
     }
@@ -351,6 +350,8 @@ impl EngineState {
             entity_totals: active.entity_totals,
             tile_totals: active.tile_totals,
             chunks: active.chunks.into_values().collect(),
+            containers: Vec::new(),
+            findings: Vec::new(),
         };
 
         if !cancelled {
@@ -432,6 +433,8 @@ impl EngineState {
         match record.scan_type.as_str() {
             "blocks" => self.format_blocks_summary(&record, &mut out),
             "entities" => format_entities_summary(&record, total_entities, total_tiles, &mut out),
+            "items" => self.format_items_summary(&record, outcome.min_count, &mut out),
+            "health" => self.format_health_summary(&record, outcome.health_summary.as_ref(), &mut out),
             _ => self.format_lag_summary(&record, &mut out),
         }
 
@@ -445,7 +448,7 @@ impl EngineState {
             thread_word,
             rate
         ));
-        if outcome.corrupt_chunks > 0 {
+        if outcome.corrupt_chunks > 0 && record.scan_type != "health" {
             out.push_str(&format!(
                 "LINE\t§eAviso: §7{} chunks corruptos o incompatibles omitidos.\n",
                 outcome.corrupt_chunks
@@ -466,6 +469,156 @@ impl EngineState {
         }
 
         out
+    }
+
+    fn format_items_summary(&self, r: &ScanRecord, min_count: i64, out: &mut String) {
+        if r.containers.is_empty() || r.total == 0 {
+            let min_note = if min_count > 1 {
+                format!(" (mín {min_count})")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "LINE\t§b[RustScan] §7No se encontraron ítems §f{}{}§7 en {} chunks ({} ms, id {}).\n",
+                r.target_label, min_note, r.chunks_scanned, r.duration_ms, r.scan_id
+            ));
+            return;
+        }
+
+        let cont_word = if r.containers.len() == 1 {
+            "contenedor"
+        } else {
+            "contenedores"
+        };
+        out.push_str(&format!(
+            "LINE\t§a[RustScan] §f{} × §e{} §fen §f{} {} §7({} chunks, {} ms, id {})\n",
+            r.total,
+            r.target_label,
+            r.containers.len(),
+            cont_word,
+            r.chunks_scanned,
+            r.duration_ms,
+            r.scan_id
+        ));
+
+        let multi = r.worlds.len() > 1;
+        for (i, h) in r.containers.iter().take(self.config.top_chunks).enumerate() {
+            let prefix = if multi {
+                format!("{} ", h.world)
+            } else {
+                String::new()
+            };
+            let nested_note = if h.nested_count > 0 {
+                format!(" §7({} en shulker/bundle)", h.nested_count)
+            } else {
+                String::new()
+            };
+            let unit = if h.count == 1 { "ítem" } else { "ítems" };
+            let line = format!(
+                "§7{}. §f{}[{},{}] ({}, {}, {}) §b{} §7— §e{} §7{}{}",
+                i + 1,
+                prefix,
+                h.cx,
+                h.cz,
+                h.x,
+                h.y,
+                h.z,
+                h.kind,
+                h.count,
+                unit,
+                nested_note
+            );
+            out.push_str(&format!(
+                "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
+                h.world, h.x, h.y, h.z, line
+            ));
+        }
+    }
+
+    fn format_health_summary(
+        &self,
+        r: &ScanRecord,
+        summary_opt: Option<&HealthSummary>,
+        out: &mut String,
+    ) {
+        let fallback = HealthSummary::default();
+        let s = summary_opt.unwrap_or(&fallback);
+
+        let badge = if s.critical_count > 0 {
+            "§c[RustScan]"
+        } else if s.warn_count > 0 {
+            "§e[RustScan]"
+        } else {
+            "§a[RustScan]"
+        };
+        let hall_word = if r.findings.len() == 1 {
+            "hallazgo"
+        } else {
+            "hallazgos"
+        };
+        out.push_str(&format!(
+            "LINE\t{} §fAuditoría de salud: §e{} {} §7({} críticos, {} avisos) en {} chunks ({} ms, id {})\n",
+            badge,
+            r.findings.len(),
+            hall_word,
+            s.critical_count,
+            s.warn_count,
+            r.chunks_scanned,
+            r.duration_ms,
+            r.scan_id
+        ));
+
+        let total_mb = (s.total_nbt_bytes as f64) / (1024.0 * 1024.0);
+        if s.max_chunk_nbt_bytes > 0 {
+            let max_kb = (s.max_chunk_nbt_bytes as f64) / 1024.0;
+            out.push_str(&format!(
+                "LINE\t§7NBT total: §f{:.2} MiB §7· chunk más pesado: §f{:.1} KiB §7en §f{} [{},{}]\n",
+                total_mb, max_kb, s.max_chunk_world, s.max_chunk_x, s.max_chunk_z
+            ));
+        }
+        out.push_str(&format!(
+            "LINE\t§7Desglose: §fcorruptos {} §7· §fbloat/book-ban {} §7· §flag dormido {}\n",
+            s.corrupt_count, s.bloat_count, s.dormant_lag_count
+        ));
+
+        if r.findings.is_empty() {
+            out.push_str("LINE\t§aSin anomalías detectadas.\n");
+            return;
+        }
+
+        let multi = r.worlds.len() > 1;
+        for (i, f) in r.findings.iter().take(self.config.top_chunks).enumerate() {
+            let prefix = if multi {
+                format!("{} ", f.world)
+            } else {
+                String::new()
+            };
+            let sev = if f.severity == "CRITICAL" {
+                "§c[CRIT]"
+            } else {
+                "§e[WARN]"
+            };
+            let line = format!(
+                "§7{}. {} §f{}[{},{}] §7{}",
+                i + 1,
+                sev,
+                prefix,
+                f.cx,
+                f.cz,
+                f.detail
+            );
+            if let (Some(x), Some(y), Some(z)) = (f.x, f.y, f.z) {
+                out.push_str(&format!(
+                    "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
+                    f.world, x, y, z, line
+                ));
+            } else {
+                out.push_str(&format!(
+                    "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
+                    f.world, f.cx, f.cz, line
+                ));
+            }
+        }
     }
 
     fn format_blocks_summary(&self, r: &ScanRecord, out: &mut String) {

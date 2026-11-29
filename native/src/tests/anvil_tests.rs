@@ -11,6 +11,9 @@ use flate2::Compression;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Mutex;
+
+static OFFLINE_LOCK: Mutex<()> = Mutex::new(());
 
 // --- Mini escritor NBT para construir chunks Anvil 1.21+ reales en tests ---
 
@@ -366,6 +369,7 @@ fn anvil_filename_radius_intersection_and_dimension_resolution() {
 
 #[test]
 fn anvil_parallel_multiworld_compressions_external_mcc_corrupt_and_state_lifecycle() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
     let tmp = TempDir::new("anvil-e2e");
     let ow = tmp.path().join("world");
     let nether = tmp.path().join("world_nether");
@@ -543,5 +547,251 @@ fn anvil_parallel_multiworld_compressions_external_mcc_corrupt_and_state_lifecyc
     // 4) OfflineRequest inválido
     assert!(OfflineRequest::parse_tsv("mode\tinvalid\nworld\tworld\t/tmp\n").is_err());
     assert!(OfflineRequest::parse_tsv("mode\tblocks\nworld\tworld\t/tmp\n").is_err());
+    assert!(OfflineRequest::parse_tsv("mode\titems\nworld\tworld\t/tmp\n").is_err());
     assert!(OfflineRequest::parse_tsv("mode\tlag\n").is_err());
+}
+
+/// Construye NBT de un chunk con un cofre (ítems directos + shulker 1.21 + bundle 1.21 + shulker legado)
+/// y un hopper pequeño para validar --min.
+fn build_items_chunk_nbt() -> Vec<u8> {
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 4671);
+    b.tag_list_start("block_entities", 10, 2);
+
+    // 1) Cofre en (10, -60, 12):
+    //    - 16 netherite_ingot directos
+    //    - 1 shulker_box (components."minecraft:container") con 64 netherite_ingot + 1 bundle con 8 netherite_ingot
+    //    - 1 shulker legado (tag.BlockEntityTag.Items) con 12 netherite_ingot
+    //    Total = 16 directos + 84 anidados = 100
+    b.tag_str("id", "minecraft:chest");
+    b.tag_int("x", 10);
+    b.tag_int("y", -60);
+    b.tag_int("z", 12);
+    b.tag_list_start("Items", 10, 3);
+
+    // Item 0: 16 netherite_ingot directos
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 16);
+    b.end();
+
+    // Item 1: red_shulker_box con components."minecraft:container"
+    b.tag_str("id", "minecraft:red_shulker_box");
+    b.tag_int("count", 1);
+    b.tag_compound_start("components");
+    b.tag_list_start("minecraft:container", 10, 2);
+    // slot 0: 64 netherite_ingot
+    b.tag_int("slot", 0);
+    b.tag_compound_start("item");
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 64);
+    b.end();
+    b.end();
+    // slot 1: bundle con 8 netherite_ingot dentro de minecraft:bundle_contents
+    b.tag_int("slot", 1);
+    b.tag_compound_start("item");
+    b.tag_str("id", "minecraft:bundle");
+    b.tag_int("count", 1);
+    b.tag_compound_start("components");
+    b.tag_list_start("minecraft:bundle_contents", 10, 1);
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 8);
+    b.end();
+    b.end();
+    b.end();
+    b.end();
+    b.end(); // end components
+    b.end(); // end shulker stack
+
+    // Item 2: shulker legado (pre-1.20.5) con Count byte = 12
+    b.tag_str("id", "minecraft:shulker_box");
+    b.tag_byte("Count", 1);
+    b.tag_compound_start("tag");
+    b.tag_compound_start("BlockEntityTag");
+    b.tag_list_start("Items", 10, 1);
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_byte("Count", 12);
+    b.end();
+    b.end(); // BlockEntityTag
+    b.end(); // tag
+    b.end(); // item 2
+
+    b.end(); // end chest
+
+    // 2) Hopper en (11, -60, 12) con solo 3 netherite_ingot (debe filtrarse con --min 10)
+    b.tag_str("id", "minecraft:hopper");
+    b.tag_int("x", 11);
+    b.tag_int("y", -60);
+    b.tag_int("z", 12);
+    b.tag_list_start("Items", 10, 1);
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 3);
+    b.end();
+    b.end(); // end hopper
+
+    b.finish()
+}
+
+fn build_entity_items_chunk_nbt() -> Vec<u8> {
+    let mut b = NbtBuf::new_root();
+    b.tag_int("DataVersion", 4671);
+    b.tag_list_start("Entities", 10, 1);
+
+    // chest_minecart en (5.5, -60.0, 8.2) con 32 netherite_ingot
+    b.tag_str("id", "minecraft:chest_minecart");
+    b.tag_list_start("Pos", 6, 3);
+    b.0.extend_from_slice(&5.5f64.to_be_bytes());
+    b.0.extend_from_slice(&(-60.0f64).to_be_bytes());
+    b.0.extend_from_slice(&8.2f64.to_be_bytes());
+    b.tag_list_start("Items", 10, 1);
+    b.tag_str("id", "minecraft:netherite_ingot");
+    b.tag_int("count", 32);
+    b.end();
+    b.end(); // end minecart
+
+    b.finish()
+}
+
+#[test]
+fn anvil_offline_items_finds_shulkers_bundles_legacy_entities_and_applies_min_filter() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-items");
+    let ow = tmp.path().join("world");
+    write_mca(&ow.join("region"), 0, 0, &[(0, 0, 2, build_items_chunk_nbt(), false)]);
+    write_mca(
+        &ow.join("entities"),
+        0,
+        0,
+        &[(0, 0, 2, build_entity_items_chunk_nbt(), false)],
+    );
+
+    let cfg = EngineConfig::default();
+
+    // 1) Con min_count = 1 encuentra chest (100), minecart (32) y hopper (3) -> total 135
+    let req_all = OfflineRequest::parse_tsv(&format!(
+        "mode\titems\ntargets\tminecraft:netherite_ingot\nradius\t-1\nworld\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out_all = run_offline_scan(&req_all, &cfg, "itm00001".to_string()).unwrap();
+    assert_eq!(out_all.record.total, 135);
+    assert_eq!(out_all.record.containers.len(), 3);
+    assert_eq!(out_all.record.containers[0].kind, "CHEST");
+    assert_eq!(out_all.record.containers[0].count, 100);
+    assert_eq!(out_all.record.containers[0].nested_count, 84);
+    assert_eq!(out_all.record.containers[1].kind, "ENTITY:CHEST_MINECART");
+    assert_eq!(out_all.record.containers[1].count, 32);
+    assert_eq!(out_all.record.containers[2].kind, "HOPPER");
+    assert_eq!(out_all.record.containers[2].count, 3);
+
+    // 2) Con min_count = 10 descarta el hopper de 3 ítems y exporta JSON válido con `containers`
+    let req_min = OfflineRequest::parse_tsv(&format!(
+        "mode\titems\ntargets\tnetherite_ingot\nmin_count\t10\nauto_export\ttrue\nworld\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out_min = run_offline_scan(&req_min, &cfg, "itm00002".to_string()).unwrap();
+    assert_eq!(out_min.record.total, 132);
+    assert_eq!(out_min.record.containers.len(), 2);
+
+    let data_dir = tmp.path().join("plugin_data");
+    let mut eng = EngineState::default();
+    eng.init(data_dir.to_str().unwrap(), "");
+    let rendered = eng.finish_offline(out_min);
+    assert!(rendered.contains("132 × §eminecraft:netherite_ingot §fen §f2 contenedores"), "{rendered}");
+    assert!(rendered.contains("84 en shulker/bundle"), "{rendered}");
+    assert!(rendered.contains("CLICK_LOC\tworld\t10\t-60\t12"), "{rendered}");
+    assert!(rendered.contains("ENTITY:CHEST_MINECART"), "{rendered}");
+
+    let exp_json = fs::read_to_string(data_dir.join("exports/itm00002-items.json")).unwrap();
+    assert_valid_json_structure(&exp_json);
+    assert!(exp_json.contains("\"containers\":["), "{exp_json}");
+    assert!(exp_json.contains("\"nestedCount\":84"), "{exp_json}");
+
+    // Clusters también funcionan sobre escaneos de ítems
+    let clusters = eng.get_clusters("itm00002").unwrap();
+    assert!(clusters.contains("132 ítems"), "{clusters}");
+}
+
+#[test]
+fn anvil_offline_health_detects_corrupt_bookban_bloat_and_dormant_lag() {
+    let _guard = OFFLINE_LOCK.lock().unwrap();
+    let tmp = TempDir::new("anvil-health");
+    let ow = tmp.path().join("world");
+
+    // Chunk (0,0): un cofre con 8 KiB de texto NBT (posible book-ban si tile_bloat_kb=4)
+    let mut big_tile = NbtBuf::new_root();
+    big_tile.tag_int("DataVersion", 4671);
+    big_tile.tag_list_start("block_entities", 10, 1);
+    big_tile.tag_str("id", "minecraft:chest");
+    big_tile.tag_int("x", 4);
+    big_tile.tag_int("y", -60);
+    big_tile.tag_int("z", 6);
+    big_tile.tag_str("CustomBookPayload", &"A".repeat(8192));
+    big_tile.end();
+    let big_tile_nbt = big_tile.finish();
+
+    // Chunk (1,0): granja dormida con 20 hoppers (supera health_hopper_threshold=16)
+    let hoppers_20: Vec<&str> = vec!["minecraft:hopper"; 20];
+    let farm_nbt = build_region_chunk_nbt(1, 0, &[], &hoppers_20, false);
+
+    // Chunk (2,0): sano
+    let healthy_nbt = build_region_chunk_nbt(2, 0, &[], &["minecraft:chest"], false);
+
+    // Chunk (3,0): corrupto (compresión no soportada 9)
+    let bad_chunk = b"corrupt-bytes".to_vec();
+
+    write_mca(
+        &ow.join("region"),
+        0,
+        0,
+        &[
+            (0, 0, 2, big_tile_nbt, false),
+            (1, 0, 2, farm_nbt, false),
+            (2, 0, 2, healthy_nbt, false),
+            (3, 0, 9, bad_chunk, false),
+        ],
+    );
+
+    let mut cfg = EngineConfig::default();
+    cfg.health_tile_bloat_kb = 4;
+    cfg.health_bloat_kb = 64;
+    cfg.health_hopper_threshold = 16;
+
+    let req = OfflineRequest::parse_tsv(&format!(
+        "mode\thealth\nauto_export\ttrue\nworld\tworld\t{}\n",
+        ow.display()
+    ))
+    .unwrap();
+    let out = run_offline_scan(&req, &cfg, "hlt00001".to_string()).unwrap();
+    let summary = out.health_summary.as_ref().expect("health_summary esperado");
+
+    assert_eq!(summary.corrupt_count, 1);
+    assert_eq!(summary.bloat_count, 1);
+    assert_eq!(summary.dormant_lag_count, 1);
+    assert_eq!(out.record.findings.len(), 3);
+    assert_eq!(out.record.findings[0].category, "corrupt");
+    assert_eq!(out.record.findings[0].severity, "CRITICAL");
+    assert_eq!((out.record.findings[0].cx, out.record.findings[0].cz), (3, 0));
+    assert_eq!(out.record.findings[1].category, "bloat");
+    assert_eq!(out.record.findings[1].x, Some(4));
+    assert_eq!(out.record.findings[2].category, "dormant_lag");
+    assert_eq!((out.record.findings[2].cx, out.record.findings[2].cz), (1, 0));
+
+    let data_dir = tmp.path().join("plugin_data");
+    let mut eng = EngineState::default();
+    eng.init(data_dir.to_str().unwrap(), "");
+    let rendered = eng.finish_offline(out);
+    assert!(rendered.contains("Auditoría de salud: §e3 hallazgos"), "{rendered}");
+    assert!(rendered.contains("corruptos 1"), "{rendered}");
+    assert!(rendered.contains("bloat/book-ban 1"), "{rendered}");
+    assert!(rendered.contains("lag dormido 1"), "{rendered}");
+    assert!(rendered.contains("CLICK_LOC\tworld\t4\t-60\t6"), "{rendered}");
+    assert!(rendered.contains("CLICK_CHUNK\tworld\t3\t0"), "{rendered}");
+
+    let exp_json = fs::read_to_string(data_dir.join("exports/hlt00001-health.json")).unwrap();
+    assert_valid_json_structure(&exp_json);
+    assert!(exp_json.contains("\"findings\":["), "{exp_json}");
+    assert!(exp_json.contains("\"category\":\"corrupt\""), "{exp_json}");
+    assert!(exp_json.contains("\"category\":\"bloat\""), "{exp_json}");
+    assert!(exp_json.contains("\"category\":\"dormant_lag\""), "{exp_json}");
 }

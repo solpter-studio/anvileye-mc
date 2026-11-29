@@ -22,6 +22,48 @@ pub struct NearestBlock {
     pub distance: f64,
 }
 
+#[derive(Clone, Debug)]
+pub struct ContainerHit {
+    pub world: String,
+    pub cx: i32,
+    pub cz: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: String,
+    pub count: i64,
+    pub nested_count: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct HealthFinding {
+    pub severity: String,
+    pub category: String,
+    pub world: String,
+    pub cx: i32,
+    pub cz: i32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub z: Option<i32>,
+    pub nbt_bytes: u64,
+    pub risk_score: f64,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HealthSummary {
+    pub total_nbt_bytes: u64,
+    pub max_chunk_nbt_bytes: u64,
+    pub max_chunk_world: String,
+    pub max_chunk_x: i32,
+    pub max_chunk_z: i32,
+    pub corrupt_count: usize,
+    pub bloat_count: usize,
+    pub dormant_lag_count: usize,
+    pub critical_count: usize,
+    pub warn_count: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ScanRecord {
     pub scan_id: String,
@@ -40,6 +82,8 @@ pub struct ScanRecord {
     pub entity_totals: BTreeMap<String, i64>,
     pub tile_totals: BTreeMap<String, i64>,
     pub chunks: Vec<ChunkRecord>,
+    pub containers: Vec<ContainerHit>,
+    pub findings: Vec<HealthFinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +108,12 @@ pub struct EngineConfig {
     pub metrics_port: u16,
     pub metrics_path: String,
     pub offline_threads: usize,
+    pub health_bloat_kb: u64,
+    pub health_tile_bloat_kb: u64,
+    pub health_entity_threshold: i64,
+    pub health_tile_threshold: i64,
+    pub health_hopper_threshold: i64,
+    pub health_score_threshold: f64,
 }
 
 impl Default for EngineConfig {
@@ -89,6 +139,12 @@ impl Default for EngineConfig {
             metrics_port: 9125,
             metrics_path: "/metrics".to_string(),
             offline_threads: 4,
+            health_bloat_kb: 256,
+            health_tile_bloat_kb: 64,
+            health_entity_threshold: 50,
+            health_tile_threshold: 32,
+            health_hopper_threshold: 16,
+            health_score_threshold: 50.0,
         }
     }
 }
@@ -165,6 +221,37 @@ impl EngineConfig {
                         .parse::<usize>()
                         .unwrap_or(cfg.offline_threads)
                         .clamp(1, 32);
+                }
+                "health_bloat_kb" => {
+                    cfg.health_bloat_kb = val.parse::<u64>().unwrap_or(cfg.health_bloat_kb).max(1);
+                }
+                "health_tile_bloat_kb" => {
+                    cfg.health_tile_bloat_kb = val
+                        .parse::<u64>()
+                        .unwrap_or(cfg.health_tile_bloat_kb)
+                        .max(1);
+                }
+                "health_entity_threshold" => {
+                    cfg.health_entity_threshold = val
+                        .parse::<i64>()
+                        .unwrap_or(cfg.health_entity_threshold)
+                        .max(1);
+                }
+                "health_tile_threshold" => {
+                    cfg.health_tile_threshold = val
+                        .parse::<i64>()
+                        .unwrap_or(cfg.health_tile_threshold)
+                        .max(1);
+                }
+                "health_hopper_threshold" => {
+                    cfg.health_hopper_threshold = val
+                        .parse::<i64>()
+                        .unwrap_or(cfg.health_hopper_threshold)
+                        .max(1);
+                }
+                "health_score_threshold" => {
+                    cfg.health_score_threshold =
+                        parse_min_finite(val, cfg.health_score_threshold, 1.0);
                 }
                 _ => {}
             }

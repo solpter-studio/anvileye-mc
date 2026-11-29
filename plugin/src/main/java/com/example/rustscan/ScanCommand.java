@@ -23,15 +23,19 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private final RustScanPlugin plugin;
     private final Supplier<List<String>> materialSupplier;
+    private final Supplier<List<String>> itemSupplier;
     private final Function<Material, BlockData> blockDataFactory;
     private final Predicate<Material> isBlockPredicate;
+    private final Predicate<Material> isItemPredicate;
 
     public ScanCommand(RustScanPlugin plugin) {
-        this(plugin, ScanCommand::materialNames, Material::createBlockData, Material::isBlock);
+        this(plugin, ScanCommand::materialNames, ScanCommand::itemNames,
+                Material::createBlockData, Material::isBlock, Material::isItem);
     }
 
     ScanCommand(RustScanPlugin plugin, Supplier<List<String>> materialSupplier) {
-        this(plugin, materialSupplier, Material::createBlockData, Material::isBlock);
+        this(plugin, materialSupplier, materialSupplier,
+                Material::createBlockData, Material::isBlock, Material::isItem);
     }
 
     ScanCommand(
@@ -39,10 +43,23 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             Supplier<List<String>> materialSupplier,
             Function<Material, BlockData> blockDataFactory,
             Predicate<Material> isBlockPredicate) {
+        this(plugin, materialSupplier, materialSupplier,
+                blockDataFactory, isBlockPredicate, m -> !m.isLegacy());
+    }
+
+    ScanCommand(
+            RustScanPlugin plugin,
+            Supplier<List<String>> materialSupplier,
+            Supplier<List<String>> itemSupplier,
+            Function<Material, BlockData> blockDataFactory,
+            Predicate<Material> isBlockPredicate,
+            Predicate<Material> isItemPredicate) {
         this.plugin = plugin;
         this.materialSupplier = materialSupplier;
+        this.itemSupplier = itemSupplier;
         this.blockDataFactory = blockDataFactory;
         this.isBlockPredicate = isBlockPredicate;
+        this.isItemPredicate = isItemPredicate;
     }
 
     @Override
@@ -60,6 +77,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             case "blocks" -> { if (require(sender, "rustscan.scan")) startBlocks(sender, args, 1, false); }
             case "entities" -> { if (require(sender, "rustscan.scan")) startEntities(sender, args, 1, false); }
             case "lag" -> { if (require(sender, "rustscan.scan")) startLag(sender, args, 1, false); }
+            case "items" -> { if (require(sender, "rustscan.scan")) startItems(sender, args, 1); }
+            case "health" -> { if (require(sender, "rustscan.scan")) startHealth(sender, args, 1); }
             case "offline" -> { if (require(sender, "rustscan.scan")) startOfflineShortcut(sender, args); }
             case "status" -> plugin.scans().status(sender);
             case "cancel" -> { if (require(sender, "rustscan.cancel")) plugin.scans().cancel(sender); }
@@ -89,15 +108,45 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private void startOfflineShortcut(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+            sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag|items|health> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
             return;
         }
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "blocks" -> startBlocks(sender, args, 2, true);
             case "entities" -> startEntities(sender, args, 2, true);
             case "lag" -> startLag(sender, args, 2, true);
-            default -> sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+            case "items" -> startItems(sender, args, 2);
+            case "health" -> startHealth(sender, args, 2);
+            default -> sender.sendMessage("§cUso: /rscan offline <blocks|entities|lag|items|health> ... [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
         }
+    }
+
+    private void startItems(CommandSender sender, String[] args, int parseStart) {
+        Parsed p = parse(args, parseStart);
+        if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
+        if (p.pos.isEmpty()) {
+            sender.sendMessage("§cUso: /rscan offline items <item[,item]> [all|radio] [--min N] [--at x,z] [--world <w>|--all-worlds] [--save] [--export]");
+            return;
+        }
+        List<Material> mats = parseItemMaterials(sender, p.pos.get(0));
+        if (mats == null) return;
+        Config cfg = plugin.scans().config();
+        int radius = parseOfflineRadius(sender, p.pos.size() > 1 ? p.pos.get(1) : null, cfg.offlineMaxRadius);
+        if (radius < -1) return;
+        List<World> worlds = resolveWorlds(sender, p);
+        if (worlds == null) return;
+        launchOffline(sender, cfg, "items", mats, null, worlds, radius, p);
+    }
+
+    private void startHealth(CommandSender sender, String[] args, int parseStart) {
+        Parsed p = parse(args, parseStart);
+        if (p.error != null) { sender.sendMessage("§c" + p.error); return; }
+        Config cfg = plugin.scans().config();
+        int radius = parseOfflineRadius(sender, p.pos.isEmpty() ? null : p.pos.get(0), cfg.offlineMaxRadius);
+        if (radius < -1) return;
+        List<World> worlds = resolveWorlds(sender, p);
+        if (worlds == null) return;
+        launchOffline(sender, cfg, "health", List.of(), null, worlds, radius, p);
     }
 
     private void startBlocks(CommandSender sender, String[] args, int parseStart, boolean forceOffline) {
@@ -212,8 +261,9 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         int yMax = p.yMax != null ? p.yMax : cfg.blockYMax;
         String targets = mats.stream().map(m -> m.getKey().toString()).reduce((a, b) -> a + "," + b).orElse("");
         String label = switch (mode) {
-            case "blocks" -> targets;
+            case "blocks", "items" -> targets;
             case "entities" -> entityFilter != null ? entityFilter.name() : "all";
+            case "health" -> "health";
             default -> "lag";
         };
 
@@ -226,6 +276,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         sb.append("center\t").append(cx).append('\t').append(cz).append('\n');
         sb.append("origin\t").append(ox).append('\t').append(oy).append('\t').append(oz).append('\n');
         sb.append("y_range\t").append(yMin).append('\t').append(yMax).append('\n');
+        if (p.minCount != null) sb.append("min_count\t").append(Math.max(1, p.minCount)).append('\n');
+        if (p.bloatKb != null) sb.append("bloat_kb\t").append(Math.max(1, p.bloatKb)).append('\n');
         sb.append("auto_export\t").append(p.export).append('\n');
         for (World w : worlds) {
             sb.append("world\t").append(w.getName()).append('\t')
@@ -235,7 +287,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         String scope = radius < 0 ? "todas las regiones .mca" : "radio " + radius + " chunks";
         String worldDesc = worlds.size() == 1 ? worlds.get(0).getName() : worlds.size() + " mundos";
         String startMsg = "§b[RustScan] §7Escaneo offline (.mca) §f" + mode
-                + (mode.equals("blocks") ? " §e" + targets : "")
+                + ((mode.equals("blocks") || mode.equals("items")) ? " §e" + targets : "")
                 + " §7en §f" + worldDesc + " §7(" + scope + ", " + cfg.offlineThreads + " hilos Rust)...";
         List<World> toSave = (p.save || cfg.offlineSaveBeforeScan) ? worlds : List.of();
         if (!plugin.scans().startOffline(sender, sb.toString(), toSave, startMsg)) {
@@ -304,6 +356,14 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                     case "--export" -> p.export = true;
                     case "--offline" -> p.offline = true;
                     case "--save" -> p.save = true;
+                    case "--min" -> {
+                        if (++i >= args.length) { p.error = "Falta el valor de --min."; return p; }
+                        p.minCount = Integer.parseInt(args[i]);
+                    }
+                    case "--bloat-kb" -> {
+                        if (++i >= args.length) { p.error = "Falta el valor de --bloat-kb."; return p; }
+                        p.bloatKb = Integer.parseInt(args[i]);
+                    }
                     case "--type" -> {
                         if (++i >= args.length) { p.error = "Falta el valor de --type."; return p; }
                         p.entityType = args[i];
@@ -346,6 +406,22 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             if (!mats.contains(m)) mats.add(m);
         }
         if (mats.isEmpty()) { sender.sendMessage("§cMaterial inválido: " + raw); return null; }
+        return mats;
+    }
+
+    private List<Material> parseItemMaterials(CommandSender sender, String raw) {
+        List<Material> mats = new ArrayList<>();
+        for (String tok : raw.split(",")) {
+            String t = tok.trim();
+            if (t.isEmpty()) continue;
+            Material m = Material.matchMaterial(t);
+            if (m == null || m.isLegacy() || !isItemPredicate.test(m)) {
+                sender.sendMessage("§cÍtem inválido: " + t);
+                return null;
+            }
+            if (!mats.contains(m)) mats.add(m);
+        }
+        if (mats.isEmpty()) { sender.sendMessage("§cÍtem inválido: " + raw); return null; }
         return mats;
     }
 
@@ -419,7 +495,9 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§f/rscan blocks <mat[,mat]> [radio] [--offline] [--save] [--y min:max] [--at x,z] [--world <w>|--all-worlds] [--export]");
         sender.sendMessage("§f/rscan entities [radio] [--offline] [--save] [--type <tipo>] [--at x,z] [--world <w>|--all-worlds] [--export]");
         sender.sendMessage("§f/rscan lag [radio] [--offline] [--save] [--at x,z] [--world <w>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan offline <blocks|entities|lag> ... [all|radio] [--save] [--world <w>|--all-worlds]");
+        sender.sendMessage("§f/rscan items <item[,item]> [all|radio] [--min N] [--save] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan health [all|radio] [--bloat-kb N] [--save] [--world <w>|--all-worlds] [--export]");
+        sender.sendMessage("§f/rscan offline <blocks|entities|lag|items|health> ... [all|radio]");
         sender.sendMessage("§f/rscan clusters [id] §7| §f/rscan heatmap [id] [--world <w>]");
         sender.sendMessage("§f/rscan history [n] §7| §f/rscan diff [idA] [idB] §7| §f/rscan export [json|csv]");
         sender.sendMessage("§f/rscan watch <status|on|off|now> §7| §f/rscan metrics §7| §f/rscan reload");
@@ -429,7 +507,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
         if (args.length == 1) {
-            return filter(List.of("blocks", "entities", "lag", "offline", "clusters", "heatmap",
+            return filter(List.of("blocks", "entities", "lag", "items", "health", "offline", "clusters", "heatmap",
                     "status", "cancel", "export", "history", "diff", "watch", "metrics",
                     "reload", "help"), args[0]);
         }
@@ -439,8 +517,10 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2) {
             return switch (sub) {
                 case "blocks" -> commaSuggestions(materialSupplier.get(), last);
+                case "items" -> commaSuggestions(itemSupplier.get(), last);
+                case "health" -> filter(List.of("all"), last);
                 case "entities" -> filter(entityNames(), last);
-                case "offline" -> filter(List.of("blocks", "entities", "lag"), last);
+                case "offline" -> filter(List.of("blocks", "entities", "health", "items", "lag"), last);
                 case "export" -> filter(List.of("json", "csv"), last);
                 case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
                 case "watch" -> filter(List.of("status", "on", "off", "now"), last);
@@ -450,7 +530,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         if (args.length == 3 && sub.equals("offline")) {
             return switch (args[1].toLowerCase(Locale.ROOT)) {
                 case "blocks" -> commaSuggestions(materialSupplier.get(), last);
-                case "entities", "lag" -> filter(List.of("all"), last);
+                case "items" -> commaSuggestions(itemSupplier.get(), last);
+                case "entities", "lag", "health" -> filter(List.of("all"), last);
                 default -> List.of();
             };
         }
@@ -467,6 +548,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             List<String> flags = new ArrayList<>(List.of("--world", "--all-worlds", "--export", "--at", "--offline", "--save"));
             if (effective.equals("blocks")) flags.add("--y");
             if (effective.equals("entities")) flags.add("--type");
+            if (effective.equals("items")) flags.add("--min");
+            if (effective.equals("health")) flags.add("--bloat-kb");
             return filter(flags, last);
         }
         return List.of();
@@ -491,6 +574,14 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         return out;
     }
 
+    private static List<String> itemNames() {
+        List<String> out = new ArrayList<>();
+        for (Material m : Material.values()) {
+            if (m.isItem() && !m.isLegacy()) out.add(m.getKey().toString());
+        }
+        return out;
+    }
+
     private static List<String> entityNames() {
         List<String> out = new ArrayList<>();
         for (EntityType t : EntityType.values()) out.add(t.name().toLowerCase(Locale.ROOT));
@@ -506,7 +597,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     private static final class Parsed {
         final List<String> pos = new ArrayList<>();
         final List<String> worlds = new ArrayList<>();
-        Integer yMin, yMax, atX, atZ;
+        Integer yMin, yMax, atX, atZ, minCount, bloatKb;
         boolean export, allWorlds, offline, save;
         String entityType, error;
     }
