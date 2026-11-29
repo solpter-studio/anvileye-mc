@@ -6,10 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
-/**
- * Puente JNI con el núcleo Rust. La librería viaja dentro del JAR y se extrae
- * a plugins/RustScan/native/ antes de cargarla con System.load().
- */
+/** Puente JNI con el motor principal de RustScan escrito en Rust. */
 public final class NativeBridge {
 
     private static boolean loaded = false;
@@ -22,13 +19,11 @@ public final class NativeBridge {
         if (loaded) {
             return;
         }
-
         String os = System.getProperty("os.name").toLowerCase();
         String arch = System.getProperty("os.arch").toLowerCase();
 
         String libName;
         String resource;
-
         if (os.contains("linux") && (arch.equals("amd64") || arch.equals("x86_64"))) {
             libName = "libscancore.so";
             resource = "/native/linux-x86_64/libscancore.so";
@@ -45,21 +40,17 @@ public final class NativeBridge {
             libName = "libscancore.dylib";
             resource = "/native/macos-x86_64/libscancore.dylib";
         } else {
-            throw new IllegalStateException(
-                    "Plataforma no soportada por esta build: " + os + "/" + arch);
+            throw new IllegalStateException("Plataforma no soportada: " + os + "/" + arch);
         }
 
         try (InputStream in = NativeBridge.class.getResourceAsStream(resource)) {
             if (in == null) {
-                throw new IllegalStateException(
-                        "La librería nativa no está empaquetada en el JAR: " + resource);
+                throw new IllegalStateException("Librería nativa no empaquetada: " + resource);
             }
-
             Path dir = Path.of("plugins", "RustScan", "native");
             Files.createDirectories(dir);
             Path target = dir.resolve(libName);
             Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-
             loadedPath = target.toAbsolutePath().toString();
             System.load(loadedPath);
             loaded = true;
@@ -73,48 +64,31 @@ public final class NativeBridge {
     }
 
     public static native String version();
+    public static native String init(String dataDir, String configTsv);
+    public static native String configure(String configTsv);
+    public static native String shutdown();
 
-    /**
-     * Cuenta las coincidencias de uno o más targetIds en un chunk o sección.
-     * Layout del array: indice = (y - minY) * 256 + z * 16 + x.
-     *
-     * @return "OK\tcount\tx\ty\tz\tdistance" o "ERR\tcode\tmessage"
-     */
-    public static native String scanChunk(
-            int[] blockIds,
-            int[] targetIds,
-            int chunkX,
-            int chunkZ,
-            int minY,
-            int height,
-            double originX,
-            double originY,
-            double originZ);
+    public static native String beginScan(String type, String targetLabel, String worldsCsv, int radius, int totalChunks);
+    public static native String recordEmptyChunks(String scanId, String tsv);
+    public static native String feedBlockSection(
+            String scanId, String world, int chunkX, int chunkZ,
+            int[] blockIds, int[] targetIds, int minY, int height,
+            double originX, double originY, double originZ,
+            boolean markChunkDone, long emptySectionsSkipped);
+    public static native String feedTiles(String scanId, String tsv);
+    public static native String feedStats(String scanId, String tsv);
+    public static native String finishScan(
+            String scanId, long durationMs, int skippedChunks, int paletteSkipped,
+            boolean cancelled, boolean autoExport, boolean isWatch, boolean manualWatch);
 
-    /**
-     * Analiza un lote de chunks en formato TSV.
-     */
-    public static native String analyzeChunks(String input);
-
-    /**
-     * Procesa un lote de tile entities ya localizadas por Bukkit.
-     * Entrada: CHUNK target cx cz ox oy oz, seguido de TILE x y z.
-     * Salida: OK total nearestTarget nx ny nz distance + líneas CHUNK target cx cz count.
-     */
-    public static native String scanTiles(String input);
-
-    /**
-     * Compara dos escaneos (A vs B) en formato TSV y calcula deltas por tipo y chunk.
-     */
-    public static native String diffScans(String input);
-
-    /**
-     * Agrupa chunks activos adyacentes en clusters espaciales (granjas multi-chunk).
-     */
-    public static native String findClusters(String input);
-
-    /**
-     * Genera un mapa de calor 2D de los chunks escaneados de un mundo.
-     */
-    public static native String renderHeatmap(String input);
+    public static native String exportScan(String scanId, String format);
+    public static native String getHistory(int limit);
+    public static native String getHistoryIds();
+    public static native String diffScans(String idA, String idB);
+    public static native String getClusters(String scanId);
+    public static native String getHeatmap(String scanId, String world);
+    public static native String watchStatus();
+    public static native String watchSetEnabled(boolean enabled);
+    public static native String metricsStatus();
+    public static native void updateServerMetrics(double tps, double mspt);
 }

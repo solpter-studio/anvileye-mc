@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.5.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.6.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -21,7 +21,7 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.5.0.jar"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.6.0.jar"
 rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
@@ -285,7 +285,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.5.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
+grep -q "Núcleo RustScan versión 0.6.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "Optimización: palette omitió" <<<"$CLEAN" || fail "no se reportó el salto por palette"
@@ -326,7 +326,8 @@ grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no regi
 grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
-grep -q '"version":"0.5.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.5.0"
+grep -q '"version":"0.6.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.6.0"
+grep -q '"engine":"rust"' "$HEALTH_OUT" || fail "/health no reportó engine=rust"
 grep -q "Exportado:" <<<"$CLEAN" || fail "no se exportó ningún resultado"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"

@@ -1,0 +1,647 @@
+use crate::analysis;
+use crate::exporter;
+use crate::history::HistoryStore;
+use crate::metrics::MetricsRuntime;
+use crate::model::{now_millis, ChunkRecord, EngineConfig, NearestBlock, ScanRecord};
+use crate::scanner;
+use crate::watch::WatchEngine;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static ENGINE: OnceLock<Mutex<EngineState>> = OnceLock::new();
+
+pub fn engine() -> &'static Mutex<EngineState> {
+    ENGINE.get_or_init(|| Mutex::new(EngineState::default()))
+}
+
+/// Acumulador en vivo de un escaneo activo, completamente en Rust.
+pub struct ActiveScan {
+    pub scan_id: String,
+    pub scan_type: String,
+    pub target_label: String,
+    pub worlds: Vec<String>,
+    pub radius: i32,
+    pub total_chunks: i32,
+    pub scanned_chunks: i32,
+    pub empty_sections_skipped: i64,
+    pub total: i64,
+    pub nearest: Option<NearestBlock>,
+    pub entity_totals: BTreeMap<String, i64>,
+    pub tile_totals: BTreeMap<String, i64>,
+    pub chunks: BTreeMap<(String, i32, i32), ChunkRecord>,
+}
+
+impl ActiveScan {
+    fn new(
+        scan_id: String,
+        scan_type: String,
+        target_label: String,
+        worlds: Vec<String>,
+        radius: i32,
+        total_chunks: i32,
+    ) -> Self {
+        Self {
+            scan_id,
+            scan_type,
+            target_label,
+            worlds,
+            radius,
+            total_chunks,
+            scanned_chunks: 0,
+            empty_sections_skipped: 0,
+            total: 0,
+            nearest: None,
+            entity_totals: BTreeMap::new(),
+            tile_totals: BTreeMap::new(),
+            chunks: BTreeMap::new(),
+        }
+    }
+
+    fn update_nearest(&mut self, cand: NearestBlock) {
+        if self
+            .nearest
+            .as_ref()
+            .map_or(true, |cur| cand.distance < cur.distance)
+        {
+            self.nearest = Some(cand);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct EngineState {
+    pub data_dir: PathBuf,
+    pub config: EngineConfig,
+    pub history: HistoryStore,
+    pub metrics: MetricsRuntime,
+    pub watch: WatchEngine,
+    pub active_scans: BTreeMap<String, ActiveScan>,
+    pub last_scan: Option<ScanRecord>,
+    seq: u64,
+}
+
+impl EngineState {
+    pub fn init(&mut self, data_dir: &str, config_tsv: &str) -> String {
+        self.data_dir = PathBuf::from(data_dir);
+        self.config = EngineConfig::parse_tsv(config_tsv);
+        let hist_dir = self.history_dir();
+        self.history
+            .load(&hist_dir, self.config.history_max_entries);
+        self.last_scan = self.history.latest().cloned();
+        self.watch.apply_config(&self.config);
+        let metrics_msg = self.metrics.configure(&self.config);
+
+        let mut out = String::from("OK\n");
+        if let Some(msg) = metrics_msg {
+            if msg.starts_with("WARN\t") {
+                out.push_str(&msg);
+                out.push('\n');
+            } else {
+                out.push_str(&format!("INFO\t{msg}\n"));
+            }
+        }
+        out
+    }
+
+    pub fn reconfigure(&mut self, config_tsv: &str) -> String {
+        self.config = EngineConfig::parse_tsv(config_tsv);
+        self.watch.apply_config(&self.config);
+        let metrics_msg = self.metrics.configure(&self.config);
+
+        let mut out = String::from("OK\n");
+        if let Some(msg) = metrics_msg {
+            if msg.starts_with("WARN\t") {
+                out.push_str(&msg);
+                out.push('\n');
+            } else {
+                out.push_str(&format!("INFO\t{msg}\n"));
+            }
+        }
+        out.push_str("LINE\t§a[RustScan] Configuración recargada.\n");
+        out
+    }
+
+    pub fn shutdown(&mut self) {
+        self.metrics.stop();
+        self.active_scans.clear();
+    }
+
+    pub fn begin_scan(
+        &mut self,
+        scan_type: String,
+        target_label: String,
+        worlds_csv: &str,
+        radius: i32,
+        total_chunks: i32,
+    ) -> String {
+        self.seq = self.seq.wrapping_add(1);
+        let mixed = now_millis()
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(self.seq.wrapping_mul(1442695040888963407));
+        let scan_id = format!("{:08x}", (mixed >> 16) as u32);
+        let worlds: Vec<String> = worlds_csv
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.active_scans.insert(
+            scan_id.clone(),
+            ActiveScan::new(
+                scan_id.clone(),
+                scan_type,
+                target_label,
+                worlds,
+                radius,
+                total_chunks,
+            ),
+        );
+        scan_id
+    }
+
+    pub fn record_empty_chunks(&mut self, scan_id: &str, tsv: &str) -> Result<i32, String> {
+        let scan = self
+            .active_scans
+            .get_mut(scan_id)
+            .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
+        let mut added = 0;
+        for line in tsv.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let p: Vec<&str> = line.split('\t').collect();
+            if p.len() < 3 {
+                continue;
+            }
+            let world = p[0].to_string();
+            let x: i32 = p[1].parse().unwrap_or(0);
+            let z: i32 = p[2].parse().unwrap_or(0);
+            scan.chunks
+                .entry((world.clone(), x, z))
+                .or_insert_with(|| ChunkRecord {
+                    world,
+                    x,
+                    z,
+                    ..Default::default()
+                });
+            scan.scanned_chunks += 1;
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    pub fn feed_block_section(
+        &mut self,
+        scan_id: &str,
+        world: &str,
+        cx: i32,
+        cz: i32,
+        ids: &[i32],
+        targets: &[i32],
+        min_y: i32,
+        height: i32,
+        ox: f64,
+        oy: f64,
+        oz: f64,
+        mark_chunk_done: bool,
+        empty_sections: i64,
+    ) -> Result<(), String> {
+        let matched = if ids.is_empty() {
+            scanner::BlockMatch {
+                count: 0,
+                nearest: None,
+            }
+        } else {
+            scanner::scan_block_ids(ids, targets, cx, cz, min_y, height, ox, oy, oz)?
+        };
+
+        let scan = self
+            .active_scans
+            .get_mut(scan_id)
+            .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
+
+        scan.empty_sections_skipped += empty_sections;
+        let entry = scan
+            .chunks
+            .entry((world.to_string(), cx, cz))
+            .or_insert_with(|| ChunkRecord {
+                world: world.to_string(),
+                x: cx,
+                z: cz,
+                ..Default::default()
+            });
+
+        if matched.count > 0 {
+            entry.count += matched.count;
+            scan.total += matched.count;
+            if let Some((x, y, z, dist)) = matched.nearest {
+                scan.update_nearest(NearestBlock {
+                    world: world.to_string(),
+                    x,
+                    y,
+                    z,
+                    distance: dist,
+                });
+            }
+        }
+        if mark_chunk_done {
+            scan.scanned_chunks += 1;
+        }
+        Ok(())
+    }
+
+    pub fn feed_tiles(&mut self, scan_id: &str, tsv: &str) -> Result<i32, String> {
+        let parsed = scanner::parse_tile_batch(tsv)?;
+        let scan = self
+            .active_scans
+            .get_mut(scan_id)
+            .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
+
+        scan.total += parsed.total;
+        if let Some(n) = parsed.nearest {
+            scan.update_nearest(n);
+        }
+        let batch_chunks = parsed.chunks.len() as i32;
+        for (world, x, z, count) in parsed.chunks {
+            let entry = scan
+                .chunks
+                .entry((world.clone(), x, z))
+                .or_insert_with(|| ChunkRecord {
+                    world,
+                    x,
+                    z,
+                    ..Default::default()
+                });
+            entry.count += count;
+        }
+        scan.scanned_chunks += batch_chunks;
+        Ok(scan.scanned_chunks)
+    }
+
+    pub fn feed_stats(&mut self, scan_id: &str, tsv: &str) -> Result<i32, String> {
+        let parsed = scanner::analyze_stats_batch(tsv, &self.config)?;
+        let scan = self
+            .active_scans
+            .get_mut(scan_id)
+            .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
+
+        for (k, v) in parsed.entity_totals {
+            *scan.entity_totals.entry(k).or_insert(0) += v;
+        }
+        for (k, v) in parsed.tile_totals {
+            *scan.tile_totals.entry(k).or_insert(0) += v;
+        }
+        let batch_chunks = parsed.chunks.len() as i32;
+        for c in parsed.chunks {
+            scan.chunks.insert((c.world.clone(), c.x, c.z), c);
+        }
+        scan.scanned_chunks += batch_chunks;
+        Ok(scan.scanned_chunks)
+    }
+
+    pub fn finish_scan(
+        &mut self,
+        scan_id: &str,
+        duration_ms: i64,
+        skipped_chunks: i32,
+        palette_skipped: i32,
+        cancelled: bool,
+        auto_export: bool,
+        is_watch: bool,
+        manual_watch: bool,
+    ) -> Result<String, String> {
+        let active = self
+            .active_scans
+            .remove(scan_id)
+            .ok_or_else(|| format!("sesión desconocida: {scan_id}"))?;
+
+        let total_entities: i64 = active.entity_totals.values().sum();
+        let total_tiles: i64 = active.tile_totals.values().sum();
+        let result_total = if active.scan_type == "blocks" {
+            active.total
+        } else {
+            total_entities
+        };
+
+        let record = ScanRecord {
+            scan_id: active.scan_id,
+            scan_type: active.scan_type,
+            target_label: active.target_label,
+            timestamp_ms: now_millis(),
+            worlds: active.worlds,
+            radius: active.radius,
+            chunks_scanned: active.scanned_chunks,
+            chunks_skipped: skipped_chunks,
+            palette_skipped,
+            empty_sections_skipped: active.empty_sections_skipped,
+            duration_ms,
+            total: result_total,
+            nearest: active.nearest,
+            entity_totals: active.entity_totals,
+            tile_totals: active.tile_totals,
+            chunks: active.chunks.into_values().collect(),
+        };
+
+        self.last_scan = Some(record.clone());
+        if !cancelled {
+            let hist_dir = self.history_dir();
+            self.history
+                .record(record.clone(), &hist_dir, self.config.history_max_entries);
+            self.metrics.record_scan(&record);
+        }
+
+        if is_watch {
+            if cancelled {
+                return Ok("OK\n".to_string());
+            }
+            return Ok(self
+                .watch
+                .evaluate(&record, &self.config, &self.metrics, manual_watch));
+        }
+
+        let mut out = String::from("OK\n");
+        if cancelled {
+            out.push_str(&format!(
+                "LINE\t§e[RustScan] Escaneo cancelado §7({}/{} chunks, {} ms)\n",
+                record.chunks_scanned, active.total_chunks, duration_ms
+            ));
+        } else {
+            match record.scan_type.as_str() {
+                "blocks" => self.format_blocks_summary(&record, &mut out),
+                "entities" => format_entities_summary(&record, total_entities, total_tiles, &mut out),
+                _ => self.format_lag_summary(&record, &mut out),
+            }
+        }
+
+        if skipped_chunks > 0 {
+            out.push_str(&format!(
+                "LINE\t§7Omitidos {} chunks no cargados.\n",
+                skipped_chunks
+            ));
+        }
+
+        if auto_export {
+            let exp_dir = self.export_dir();
+            match exporter::export_record(&record, "json", &exp_dir) {
+                Ok(path) => {
+                    let rel = self.relative_display(&path);
+                    out.push_str(&format!("LINE\t§7Exportado: §f{rel}\n"));
+                }
+                Err(e) => {
+                    out.push_str(&format!("LINE\t§cNo se pudo exportar: {e}\n"));
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn format_blocks_summary(&self, r: &ScanRecord, out: &mut String) {
+        if r.total == 0 {
+            out.push_str(&format!(
+                "LINE\t§b[RustScan] §7No se encontraron §f{}§7 en {} chunks ({} ms).\n",
+                r.target_label, r.chunks_scanned, r.duration_ms
+            ));
+            append_opt_note(r, out);
+            return;
+        }
+
+        out.push_str(&format!(
+            "LINE\t§a[RustScan] §f{} × §e{} §fen {} chunks §7({} ms, id {})\n",
+            r.total, r.target_label, r.chunks_scanned, r.duration_ms, r.scan_id
+        ));
+        append_opt_note(r, out);
+
+        let multi = r.worlds.len() > 1;
+        if let Some(n) = &r.nearest {
+            let where_str = if multi {
+                format!("{} ", n.world)
+            } else {
+                String::new()
+            };
+            let line = format!(
+                "§7Más cercano: §f{}{}, {}, {} §7({:.1} bloques)",
+                where_str, n.x, n.y, n.z, n.distance
+            );
+            out.push_str(&format!(
+                "CLICK_LOC\t{}\t{}\t{}\t{}\t{}\n",
+                n.world, n.x, n.y, n.z, line
+            ));
+        }
+
+        let mut ranked: Vec<&ChunkRecord> = r.chunks.iter().filter(|c| c.count > 0).collect();
+        ranked.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then(a.world.cmp(&b.world))
+                .then(a.x.cmp(&b.x))
+                .then(a.z.cmp(&b.z))
+        });
+
+        for (i, c) in ranked.iter().take(self.config.top_chunks).enumerate() {
+            let unit = if c.count == 1 { "bloque" } else { "bloques" };
+            let prefix = if multi {
+                format!("{} ", c.world)
+            } else {
+                String::new()
+            };
+            let line = format!(
+                "§7{}. §f{}[{},{}] §e{} §7{}",
+                i + 1,
+                prefix,
+                c.x,
+                c.z,
+                c.count,
+                unit
+            );
+            out.push_str(&format!(
+                "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
+                c.world, c.x, c.z, line
+            ));
+        }
+    }
+
+    fn format_lag_summary(&self, r: &ScanRecord, out: &mut String) {
+        let mut ranked: Vec<&ChunkRecord> = r.chunks.iter().filter(|c| c.score > 0.0).collect();
+        ranked.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.world.cmp(&b.world))
+                .then(a.x.cmp(&b.x))
+                .then(a.z.cmp(&b.z))
+        });
+
+        out.push_str(&format!(
+            "LINE\t§a[RustScan] §fTop chunks por lag §7({} chunks, {} ms, id {})\n",
+            r.chunks_scanned, r.duration_ms, r.scan_id
+        ));
+
+        if ranked.is_empty() {
+            out.push_str("LINE\t§7Sin actividad relevante.\n");
+            return;
+        }
+
+        let multi = r.worlds.len() > 1;
+        for (i, c) in ranked.iter().take(self.config.top_chunks).enumerate() {
+            let prefix = if multi {
+                format!("{} ", c.world)
+            } else {
+                String::new()
+            };
+            let line = format!(
+                "§7{}. §f{}[{},{}] §e{:.1} §7(ent {}, tiles {}, hoppers {}, spawners {})",
+                i + 1,
+                prefix,
+                c.x,
+                c.z,
+                c.score,
+                c.entities,
+                c.tiles,
+                c.hoppers,
+                c.spawners
+            );
+            out.push_str(&format!(
+                "CLICK_CHUNK\t{}\t{}\t{}\t{}\n",
+                c.world, c.x, c.z, line
+            ));
+        }
+    }
+
+    pub fn export_scan(&self, id: &str, format: &str) -> Result<String, String> {
+        let rec = self
+            .resolve_scan(id)
+            .ok_or_else(|| "Todavía no hay resultados para exportar.".to_string())?;
+        let dir = self.export_dir();
+        let path = exporter::export_record(rec, format, &dir)?;
+        let rel = self.relative_display(&path);
+        Ok(format!("OK\nLINE\t§a[RustScan] Exportado: §f{rel}\n"))
+    }
+
+    pub fn diff_scans(&self, id_a: &str, id_b: &str) -> Result<String, String> {
+        let (a, b) = if id_a.is_empty() && id_b.is_empty() {
+            self.history.find_latest_pair().ok_or_else(|| {
+                "Necesitas al menos dos escaneos del mismo tipo en el historial.".to_string()
+            })?
+        } else if !id_a.is_empty() && id_b.is_empty() {
+            let a = self
+                .history
+                .find(id_a)
+                .ok_or_else(|| format!("Escaneo no encontrado: {id_a}"))?;
+            let b = self
+                .last_scan
+                .as_ref()
+                .ok_or_else(|| "No hay último escaneo disponible.".to_string())?;
+            (a, b)
+        } else {
+            let a = self
+                .history
+                .find(id_a)
+                .ok_or_else(|| format!("Escaneo no encontrado: {id_a}"))?;
+            let b = self
+                .history
+                .find(id_b)
+                .ok_or_else(|| format!("Escaneo no encontrado: {id_b}"))?;
+            (a, b)
+        };
+
+        let report = analysis::diff_records(a, b)?;
+        Ok(analysis::format_diff_output(
+            a,
+            b,
+            &report,
+            self.config.top_chunks,
+        ))
+    }
+
+    pub fn get_clusters(&self, id: &str) -> Result<String, String> {
+        let rec = self.resolve_scan(id).ok_or_else(|| {
+            if id.is_empty() {
+                "Todavía no hay ningún escaneo disponible.".to_string()
+            } else {
+                format!("Escaneo no encontrado: {id}")
+            }
+        })?;
+        let clusters = analysis::find_clusters(rec, 0.0001);
+        Ok(analysis::format_clusters_output(
+            rec,
+            &clusters,
+            self.config.top_chunks,
+        ))
+    }
+
+    pub fn get_heatmap(&self, id: &str, world: &str) -> Result<String, String> {
+        let rec = self.resolve_scan(id).ok_or_else(|| {
+            if id.is_empty() {
+                "Todavía no hay ningún escaneo disponible.".to_string()
+            } else {
+                format!("Escaneo no encontrado: {id}")
+            }
+        })?;
+        let w = if world.is_empty() { None } else { Some(world) };
+        analysis::render_heatmap(rec, w, 15)
+    }
+
+    fn resolve_scan(&self, id: &str) -> Option<&ScanRecord> {
+        if id.trim().is_empty() {
+            self.last_scan.as_ref()
+        } else {
+            self.history.find(id)
+        }
+    }
+
+    fn history_dir(&self) -> PathBuf {
+        self.data_dir.join(&self.config.history_dir)
+    }
+
+    fn export_dir(&self) -> PathBuf {
+        self.data_dir.join(&self.config.export_dir)
+    }
+
+    fn relative_display(&self, full: &PathBuf) -> String {
+        if let Ok(rel) = full.strip_prefix(&self.data_dir) {
+            format!("plugins/RustScan/{}", rel.to_string_lossy())
+        } else {
+            full.to_string_lossy().into_owned()
+        }
+    }
+}
+
+fn append_opt_note(r: &ScanRecord, out: &mut String) {
+    if r.palette_skipped > 0 || r.empty_sections_skipped > 0 {
+        out.push_str(&format!(
+            "LINE\t§7Optimización: palette omitió {} chunks · secciones vacías omitidas: {}\n",
+            r.palette_skipped, r.empty_sections_skipped
+        ));
+    }
+}
+
+fn format_entities_summary(
+    r: &ScanRecord,
+    total_entities: i64,
+    total_tiles: i64,
+    out: &mut String,
+) {
+    let label = if r.target_label == "all" {
+        "entidades".to_string()
+    } else {
+        r.target_label.to_ascii_lowercase()
+    };
+
+    out.push_str(&format!(
+        "LINE\t§a[RustScan] §f{} {} §7· §f{} tile entities §7· {} chunks §7({} ms, id {})\n",
+        total_entities, label, total_tiles, r.chunks_scanned, r.duration_ms, r.scan_id
+    ));
+
+    let mut top: Vec<(&String, &i64)> = r.entity_totals.iter().collect();
+    top.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+
+    if !top.is_empty() {
+        let items: Vec<String> = top
+            .into_iter()
+            .take(8)
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect();
+        out.push_str(&format!("LINE\t§7Top: §f{}\n", items.join("§7, §f")));
+    }
+}
