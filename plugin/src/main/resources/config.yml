@@ -28,5 +28,10 @@ watch:
   delta-threshold: 15.0
   cooldown-seconds: 60
   webhook-url: ""
+metrics:
+  enabled: false
+  bind: "127.0.0.1"
+  port: 9125
+  path: "/metrics"
 export:
   directory: exports

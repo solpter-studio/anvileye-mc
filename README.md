@@ -1,39 +1,42 @@
 # RustScan
 
 Plugin de administración para **Paper** que escanea regiones del mundo, detecta
-focos de lag y picos de crecimiento, y delega el análisis pesado en un núcleo
-escrito en **Rust** mediante JNI.
+focos y granjas multi-chunk de lag, genera mapas de calor, compara escaneos y
+expone métricas Prometheus, delegando el análisis pesado en un núcleo escrito en
+**Rust** mediante JNI.
 
-> Estado: **v0.4.0**, probado en Paper 1.21.11 con Java 21.
+> Estado: **v0.5.0**, probado en Paper 1.21.11 con Java 21.
 
 ## Qué hace
 
-- `/rscan blocks <material[,material]> [radio] [--y min:max]` — cuenta uno o
-  varios bloques, devuelve el más cercano y el top de chunks.
-- `/rscan entities [radio] [--type <tipo>]` — cuenta entidades y tile entities.
-- `/rscan lag [radio]` — ranking de chunks según una heurística configurable.
+- `/rscan blocks <material[,material]> [radio] [--y min:max] [--at x,z]` — cuenta
+  uno o varios bloques, devuelve el más cercano y el top de chunks.
+- `/rscan entities [radio] [--type <tipo>] [--at x,z]` — cuenta entidades y tile entities.
+- `/rscan lag [radio] [--at x,z]` — ranking de chunks según una heurística configurable.
+- `/rscan clusters [id]` — agrupa chunks adyacentes activos en **Rust** (BFS
+  4-conexo) para detectar granjas multi-chunk.
+- `/rscan heatmap [id] [--world <mundo>]` — genera un **mapa de calor 2D** en
+  Rust (grilla clicable con colores en Adventure para jugadores; ASCII en consola).
 - `/rscan history [n]` — lista el historial persistido de escaneos.
-- `/rscan diff [idA] [idB]` — compara dos escaneos en Rust (por defecto los dos
-  más recientes del mismo tipo) y muestra deltas por entidad, tile entity y chunk.
+- `/rscan diff [idA] [idB]` — compara dos escaneos en Rust y muestra deltas por
+  entidad, tile entity y chunk.
 - `/rscan watch <status|on|off|now>` — monitor programado de lag con alertas a
   admins (`rustscan.alerts`) y webhook HTTP JSON.
-- `/rscan status` / `/rscan cancel` — progreso y cancelación.
-- `/rscan export [json|csv]` — exporta el último resultado.
-- `/rscan reload` — recarga la configuración y reprograma el monitor watch.
+- `/rscan metrics` — estado del servidor embebido Prometheus (`/metrics` y `/health`).
+- `/rscan status` / `/rscan cancel` / `/rscan export [json|csv]` / `/rscan reload`.
 
-Novedades de v0.4:
+Novedades de v0.5:
 
-- **Escaneos programados y alertas automáticas (`WatchMonitor`)**: vigila lag
-  en los mundos configurados y alerta cuando un chunk supera `lag-threshold` o
-  crece más de `delta-threshold` respecto a la ronda anterior (calculado en
-  Rust con `diffScans`).
-- **Webhook HTTP asíncrono (`WebhookNotifier`)**: POST JSON no bloqueante
-  compatible con Discord, Slack o endpoints propios (Java 21 `HttpClient`, sin
-  dependencias externas).
-- **Soporte Linux ARM64 (`linux-aarch64`)** en `NativeBridge` y `scripts/build.sh`.
-- **CI multiplataforma** en `.github/workflows/ci.yml`: compila `libscancore`
-  para Linux x86_64, Linux ARM64, Windows x86_64, macOS ARM64 y macOS x86_64 y
-  empaqueta un JAR universal.
+- **Detección espacial de clusters en Rust (`findClusters`)**: identifica granjas
+  que abarcan varios chunks adyacentes y ordena por score/bloques combinados.
+- **Mapa de calor 2D en Rust (`renderHeatmap`)**: normaliza la actividad en 5
+  niveles; en juego cada celda es clicable para teletransportarse al chunk.
+- **Métricas Prometheus y `/health` (`MetricsServer`)**: servidor HTTP ligero
+  sin dependencias externas (`com.sun.net.httpserver.HttpServer`, enlazado a
+  `127.0.0.1` por defecto) que expone TPS, MSPT, contadores de escaneos y
+  gauges de watch por mundo.
+- **Escaneo remoto por coordenadas (`--at x,z`)**: permite escanear cualquier
+  región cargada sin teletransportarse.
 
 ## Arquitectura
 
@@ -41,81 +44,50 @@ Novedades de v0.4:
 Paper (main thread)
   RustScanPlugin
     ScanCommand -> ScanManager -> ScanSession
-                     |  ^          |  palette prefilter + ChunkSnapshot / tile entities (false)
-                     |  |          v
-                     |  |  CompletableFuture
-                     |  |          |
-               WatchMonitor        v
-                  |        RustScan-Worker (1 hilo)
-                  |                |  desempaquetado de secciones no vacías + JNI
-            WebhookNotifier        v
-            (HTTP async)    NativeBridge (JNI)
+                     |  |  ^       |  palette prefilter + ChunkSnapshot / tile entities (false)
+                     |  |  |       v
+                     |  |  |  CompletableFuture
+                     |  |  |       |
+            MetricsServer  WatchMonitor
+            (/metrics)     (WebhookNotifier)
+                                   v
+                            RustScan-Worker (1 hilo)
+                                   |  secciones no vacías + JNI
+                                   v
+                            NativeBridge (JNI)
                                    |
-                            libscancore.so (Rust)
-                              scanChunk / scanTiles / analyzeChunks / diffScans
-                                   |
-                            resultado -> main thread (+ ScanHistory)
+                            libscancore.so (Rust — 7 funciones JNI)
+                              version / scanChunk / scanTiles / analyzeChunks
+                              diffScans / findClusters / renderHeatmap
 ```
 
-- Todo el acceso a Bukkit (`Chunk#contains`, `Chunk#getChunkSnapshot`,
-  `Chunk#getEntities`, `Chunk#getTileEntities(false)`) ocurre en el main thread.
-- El desempaquetado de secciones de `ChunkSnapshot` (inmutable y thread-safe) y
-  todo el cómputo JNI corren en `RustScan-Worker`.
-- La librería nativa se empaqueta en el JAR, se extrae a
-  `plugins/RustScan/native/` y se carga con `System.load()`.
+## Protocolo interno (7 símbolos JNI)
 
-### Estrategias de escaneo de bloques
+- `version()` → `"0.5.0"`
+- `scanChunk(int[] ids, int[] targets, cx, cz, minY, height, ox, oy, oz)`
+- `scanTiles(String tsv)`
+- `analyzeChunks(String tsv)`
+- `diffScans(String tsv)`
+- `findClusters(String tsv)`
+- `renderHeatmap(String tsv)`
 
-1. **Ruta rápida de tile entities**: si todos los materiales tienen block entity
-   (spawner, hopper, cofre, horno, shulker, signs, camas, etc.), lee solo
-   `Chunk#getTileEntities(false)` y envía las coordenadas a Rust `scanTiles`.
-2. **Ruta snapshot async (palette + secciones)**: si los materiales no tienen
-   propiedades de blockstate (`diamond_block`, `stone`, `obsidian`,
-   `ancient_debris`, etc.), `Chunk#contains(BlockData)` descarta chunks vacíos
-   sin capturar snapshot; para los restantes, el worker salta secciones vacías
-   con `ChunkSnapshot#isSectionEmpty(sy)` y analiza cada sección en Rust.
-3. **Ruta snapshot async (secciones)**: para bloques con propiedades
-   (`oak_stairs`, `grass_block`, etc.), captura snapshot y salta secciones
-   vacías en el worker.
+Todos los puntos de entrada capturan pánicos de Rust con `catch_unwind`.
 
-## Protocolo interno
-
-Java y Rust intercambian arrays primitivos y TSV para evitar dependencias y
-mantener el puente simple.
-
-- `scanChunk(int[] ids, int[] targets, cx, cz, minY, height, ox, oy, oz)` →
-  `OK	count	x	y	z	distance`
-- `scanTiles(String tsv)` →
-  `OK	total	nearestTarget	nearestX	nearestY	nearestZ	distance` + `CHUNK`
-- `analyzeChunks(String tsv)` →
-  `OK`, `TOTAL`, `ENTITY`, `TILE`, `CHUNK` (con índice de mundo)
-- `diffScans(String tsv)` →
-  `OK`, `SUMMARY`, `ENTITY_DELTA`, `TILE_DELTA`, `CHUNK_DELTA`
-
-## Compilar
+## Compilar y probar
 
 Requisitos: Rust, JDK 21 y Maven.
 
 ```bash
 export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
 ./scripts/build.sh
-```
-
-Ejecuta los 8 tests unitarios de Rust, compila `libscancore.so` en release y
-genera `plugin/target/RustScan-0.4.0.jar`.
-
-## Probar en un Paper real
-
-```bash
-./scripts/build.sh
 ./scripts/test-server.sh
 ```
 
-Arranca Paper 1.21.11 con Java 21 y un receptor HTTP local para webhooks,
-prepara un fixture determinista en overworld y Nether, ejecuta todos los modos
-de escaneo, dispara alertas de `watch` (umbral y pico por diff en Rust), valida
-los payloads JSON recibidos en el webhook, prueba `history`, `diff`, `export`,
-`reload`, `status` y `cancel`. Termina con `OK: prueba de integración completada.`
+- `./scripts/build.sh` ejecuta los **11 tests unitarios de Rust**, compila
+  `libscancore.so` en release y empaqueta `plugin/target/RustScan-0.5.0.jar`.
+- `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21, un receptor
+  local de webhooks y el endpoint Prometheus activo, valida todos los comandos,
+  los payloads JSON de webhook y el scrape en vivo de `/metrics` y `/health`.
 
 ## Resultado verificado
 
@@ -123,72 +95,35 @@ Prueba real en Paper 1.21.11 build 132, Java 21 y Linux x86_64:
 
 | Prueba | Resultado |
 |---|---|
-| `blocks diamond_block 2 --y -64:-55` | 7 bloques en **83 ms** (palette omitió 24/25 chunks) |
+| `blocks diamond_block 2 --y -64:-55` | 7 bloques en **86 ms** (palette omitió 24/25 chunks) |
+| `blocks chest 0 --at 40,40` | 1 cofre en **1 chunk** (`[2,2]`, 99 ms) |
+| `blocks spawner,hopper 2` | 5 bloques en **249 ms** (ruta tile entities sin snapshot) |
 | `blocks diamond_block 2 --world world,world_nether` | 8 bloques (7+1) en **99 ms** (palette omitió 48/50 + 13 secciones) |
-| `blocks spawner,hopper 2` | 5 bloques en **248 ms** (ruta tile entities sin snapshot) |
-| `entities 2` / `--type zombie` / `--all-worlds` | 25 entidades, 20 zombis, 3 mundos (18/27 chunks) |
-| `watch now` (ronda 1) | Alerta `lag_threshold` en `world [0,0]` (`25.0 >= 20.0`) + Webhook HTTP 204 |
-| Mutación (+5 zombis, +1 hopper) + `watch now` (ronda 2) | Alerta `lag_threshold_and_spike` (`+7.0` en `world [2,1]`, `7.0 -> 14.0`) + Webhook HTTP 204 |
-| `diff` (Rust `diffScans`) | `ZOMBIE +5`, `HOPPER +1`, `[2,1] +7.0`, `[0,0] +5.0` |
-| `history 5` | Persistido en `plugins/RustScan/history/` |
+| `watch now` (umbral + pico por diff en Rust) | Alerta `lag_threshold` (`25.0 >= 20.0`) y `lag_threshold_and_spike` (`+7.0` en `[2,1]`) + 2 Webhooks HTTP 204 validados |
+| `clusters` (Rust `findClusters`) | Cluster #1 `[1..2, 1..2]` **40.0** (3 chunks: 7 tiles, 4 hoppers, 2 spawners); Cluster #2 `[0,0]` **30.0** (1 chunk: 30 ent) |
+| `heatmap` (Rust `renderHeatmap`) | Grilla 5×5 `X -2..2, Z -2..2`, pico `30.00` en `[0,0]` |
+| `curl /metrics` y `/health` | `rustscan_server_tps 20.00`, `rustscan_server_mspt 0.55`, `rustscan_watch_runs_total 2`, `rustscan_watch_max_chunk_score{world="world"} 30.00` |
 | `blocks dirt 8` + `status` / `cancel` | Status 32/289 (11 %), cancelado en 64/289 (449 ms) |
+
+Salida final: `OK: prueba de integración completada.`
 
 ## Configuración
 
-`plugin/src/main/resources/config.yml`:
-
-```yaml
-max-radius: 16
-default-radius: 4
-block-max-radius: 8
-scan:
-  max-worlds: 4
-  batch-chunks: 8
-  tile-fast-path: true
-  palette-prefilter: true
-  block-budget-ms: 4
-  block-y-min: -64
-  block-y-max: 128
-  max-results: 20
-lag:
-  entity-weight: 1.0
-  tile-weight: 2.0
-  hopper-weight: 5.0
-  spawner-weight: 3.0
-  top-chunks: 10
-history:
-  max-entries: 20
-  directory: history
-watch:
-  enabled: false
-  interval-seconds: 300
-  radius: 6
-  worlds: []
-  lag-threshold: 50.0
-  delta-threshold: 15.0
-  cooldown-seconds: 60
-  webhook-url: ""
-export:
-  directory: exports
-```
+Ver `plugin/src/main/resources/config.yml` (incluye `scan`, `lag`, `history`,
+`watch`, `metrics` y `export`). Por seguridad, tanto `watch` como `metrics`
+vienen desactivados por defecto y `metrics.bind` apunta a `127.0.0.1`.
 
 ## Permisos
 
-- `rustscan.use` — acceso básico, `status`, `history`, `diff`.
+- `rustscan.use` — acceso básico, `status`, `history`, `diff`, `clusters`, `heatmap`.
 - `rustscan.scan` — ejecutar escaneos.
-- `rustscan.export` — exportar.
-- `rustscan.cancel` — cancelar.
+- `rustscan.export` — exportar JSON/CSV.
+- `rustscan.cancel` — cancelar escaneos.
 - `rustscan.alerts` — recibir alertas automáticas de lag en chat.
-- `rustscan.admin` — `watch` y `reload`.
+- `rustscan.admin` — `watch`, `metrics` y `reload`.
 
-## Limitaciones
+## CI multiplataforma
 
-- Solo escanea chunks ya cargados.
-- Un worker y un escaneo activo a la vez (si un escaneo manual está en curso,
-  la ronda automática de `watch` se omite sin error).
-- El prefiltro por palette aplica a bloques sin propiedades de blockstate; el
-  resto salta secciones vacías en el worker.
-- La compilación local genera el binario de la arquitectura actual; el JAR
-  universal con 5 plataformas se ensambla en `.github/workflows/ci.yml`.
-- Un segfault nativo puede tumbar la JVM; los pánicos de Rust se capturan en
-  la frontera JNI.
+`.github/workflows/ci.yml` compila el núcleo Rust en matriz para
+`linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64` y
+`macos-x86_64`, y ensambla un JAR universal.

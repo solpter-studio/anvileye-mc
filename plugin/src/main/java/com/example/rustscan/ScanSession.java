@@ -123,7 +123,7 @@ public final class ScanSession {
             boolean autoExport,
             ExecutorService worker) {
         this(plugin, config, sender, worlds, mode, targetMaterials, entityFilter,
-                radius, yMinOverride, yMaxOverride, autoExport, worker, false, null);
+                radius, yMinOverride, yMaxOverride, null, null, autoExport, worker, false, null);
     }
 
     public ScanSession(
@@ -137,6 +137,8 @@ public final class ScanSession {
             int radius,
             Integer yMinOverride,
             Integer yMaxOverride,
+            Integer originXOverride,
+            Integer originZOverride,
             boolean autoExport,
             ExecutorService worker,
             boolean quiet,
@@ -203,7 +205,7 @@ public final class ScanSession {
         List<Target> built = new ArrayList<>();
         int chunksSum = 0;
         for (World world : worlds) {
-            Location origin = originFor(sender, world);
+            Location origin = originFor(sender, world, originXOverride, originZOverride);
             int side = this.radius * 2 + 1;
             int centerChunkX = Math.floorDiv(origin.getBlockX(), 16);
             int centerChunkZ = Math.floorDiv(origin.getBlockZ(), 16);
@@ -227,7 +229,13 @@ public final class ScanSession {
         }
     }
 
-    private static Location originFor(CommandSender sender, World world) {
+    private static Location originFor(CommandSender sender, World world, Integer atX, Integer atZ) {
+        if (atX != null && atZ != null) {
+            double y = sender instanceof Player player && player.getWorld().equals(world)
+                    ? player.getLocation().getY()
+                    : world.getSpawnLocation().getY();
+            return new Location(world, atX, y, atZ);
+        }
         if (sender instanceof Player player && player.getWorld().equals(world)) {
             return player.getLocation();
         }

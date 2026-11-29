@@ -43,7 +43,7 @@ public final class WebhookNotifier {
         HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(5))
                 .header("Content-Type", "application/json")
-                .header("User-Agent", "RustScan/0.4.0")
+                .header("User-Agent", "RustScan/0.5.0")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
 

@@ -107,4 +107,14 @@ public final class NativeBridge {
      * Compara dos escaneos (A vs B) en formato TSV y calcula deltas por tipo y chunk.
      */
     public static native String diffScans(String input);
+
+    /**
+     * Agrupa chunks activos adyacentes en clusters espaciales (granjas multi-chunk).
+     */
+    public static native String findClusters(String input);
+
+    /**
+     * Genera un mapa de calor 2D de los chunks escaneados de un mundo.
+     */
+    public static native String renderHeatmap(String input);
 }

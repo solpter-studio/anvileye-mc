@@ -1,23 +1,31 @@
 package com.example.rustscan;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Coordina el escaneo activo, el worker nativo, el historial y diffs. */
+/** Coordina el escaneo activo, el worker nativo, historial, diffs, watch y métricas. */
 public final class ScanManager {
 
     private final RustScanPlugin plugin;
     private final ExecutorService worker;
     private final ScanHistory history;
+    private final MetricsServer metrics;
     private final WatchMonitor watch;
     private Config config;
     private ScanSession active;
@@ -34,6 +42,8 @@ public final class ScanManager {
             thread.setDaemon(true);
             return thread;
         });
+        this.metrics = new MetricsServer(plugin);
+        this.metrics.start(this.config);
         this.watch = new WatchMonitor(plugin, this);
     }
 
@@ -49,6 +59,10 @@ public final class ScanManager {
         return history;
     }
 
+    public MetricsServer metrics() {
+        return metrics;
+    }
+
     public WatchMonitor watch() {
         return watch;
     }
@@ -61,6 +75,7 @@ public final class ScanManager {
         this.lastResult = result;
         if (persistToHistory) {
             this.history.record(result, config);
+            this.metrics.recordScan(result);
         }
     }
 
@@ -319,6 +334,248 @@ public final class ScanManager {
         return (v > 0 ? "+" : "") + String.format(Locale.ROOT, "%.1f", v);
     }
 
+    public void clusters(CommandSender sender, String scanId) {
+        ScanResult target = resolveScan(sender, scanId);
+        if (target == null) {
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("MODE\t").append(target.type).append('\n');
+        for (ChunkResult c : target.chunks) {
+            sb.append("CHUNK\t").append(c.world)
+                    .append('\t').append(c.x)
+                    .append('\t').append(c.z)
+                    .append('\t').append(c.count)
+                    .append('\t').append(String.format(Locale.ROOT, "%.2f", c.score))
+                    .append('\t').append(c.entities)
+                    .append('\t').append(c.tiles)
+                    .append('\t').append(c.hoppers)
+                    .append('\t').append(c.spawners)
+                    .append('\n');
+        }
+        String tsv = sb.toString();
+
+        worker.execute(() -> {
+            String output = NativeBridge.findClusters(tsv);
+            Bukkit.getScheduler().runTask(plugin, () -> renderClusters(sender, target, output));
+        });
+    }
+
+    private void renderClusters(CommandSender sender, ScanResult scan, String output) {
+        if (output == null || output.isEmpty() || output.startsWith("ERR")) {
+            sender.sendMessage("§c[RustScan] Error en clusters: §f" + output);
+            return;
+        }
+
+        List<String[]> rows = new ArrayList<>();
+        for (String line : output.split("\n")) {
+            if (line.startsWith("CLUSTER\t")) {
+                String[] p = line.split("\t");
+                if (p.length >= 14) {
+                    rows.add(p);
+                }
+            }
+        }
+
+        sender.sendMessage("§b[RustScan] §fClusters detectados §7(id " + scan.scanId
+                + ", " + scan.type + ", " + rows.size() + " cluster(s)):");
+        if (rows.isEmpty()) {
+            sender.sendMessage("§7No se detectaron clusters activos.");
+            return;
+        }
+
+        boolean isBlocks = scan.type.equals("blocks");
+        int limit = Math.min(config.topChunks, rows.size());
+        for (int i = 0; i < limit; i++) {
+            String[] p = rows.get(i);
+            String world = p[1];
+            int chunkCount = Integer.parseInt(p[2]);
+            double val = Double.parseDouble(p[3]);
+            int peakX = Integer.parseInt(p[4]);
+            int peakZ = Integer.parseInt(p[5]);
+            int minX = Integer.parseInt(p[6]);
+            int maxX = Integer.parseInt(p[7]);
+            int minZ = Integer.parseInt(p[8]);
+            int maxZ = Integer.parseInt(p[9]);
+            long ent = Long.parseLong(p[10]);
+            long tiles = Long.parseLong(p[11]);
+            long hoppers = Long.parseLong(p[12]);
+            long spawners = Long.parseLong(p[13]);
+
+            String span = chunkCount == 1
+                    ? "[" + peakX + "," + peakZ + "]"
+                    : "[" + minX + ".." + maxX + ", " + minZ + ".." + maxZ + "] pico [" + peakX + "," + peakZ + "]";
+            String chunkUnit = chunkCount == 1 ? "chunk" : "chunks";
+            String line;
+            if (isBlocks) {
+                line = "§7" + (i + 1) + ". §f" + world + " " + span
+                        + " §e" + (long) Math.round(val) + " bloques §7(" + chunkCount + " " + chunkUnit + ")";
+            } else {
+                line = "§7" + (i + 1) + ". §f" + world + " " + span
+                        + " §e" + String.format(Locale.ROOT, "%.1f", val)
+                        + " §7(" + chunkCount + " " + chunkUnit + " · ent " + ent + ", tiles " + tiles
+                        + ", hoppers " + hoppers + ", spawners " + spawners + ")";
+            }
+            ScanSession.sendClickableChunk(sender, line, world, peakX, peakZ);
+        }
+    }
+
+    public void heatmap(CommandSender sender, String scanId, String worldFilter) {
+        ScanResult target = resolveScan(sender, scanId);
+        if (target == null) {
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("MODE\t").append(target.type).append('\n');
+        if (worldFilter != null && !worldFilter.isBlank()) {
+            sb.append("WORLD\t").append(worldFilter).append('\n');
+        }
+        sb.append("MAX_SIZE\t15\n");
+        for (ChunkResult c : target.chunks) {
+            sb.append("CHUNK\t").append(c.world)
+                    .append('\t').append(c.x)
+                    .append('\t').append(c.z)
+                    .append('\t').append(c.count)
+                    .append('\t').append(String.format(Locale.ROOT, "%.2f", c.score))
+                    .append('\t').append(c.entities)
+                    .append('\t').append(c.tiles)
+                    .append('\n');
+        }
+        String tsv = sb.toString();
+
+        worker.execute(() -> {
+            String output = NativeBridge.renderHeatmap(tsv);
+            Bukkit.getScheduler().runTask(plugin, () -> renderHeatmap(sender, target, output));
+        });
+    }
+
+    private void renderHeatmap(CommandSender sender, ScanResult scan, String output) {
+        if (output == null || output.isEmpty() || output.startsWith("ERR")) {
+            sender.sendMessage("§c[RustScan] Error en heatmap: §f" + output);
+            return;
+        }
+
+        String[] header = null;
+        List<String[]> rows = new ArrayList<>();
+        Map<String, String[]> cells = new HashMap<>();
+
+        for (String line : output.split("\n")) {
+            if (line.isEmpty()) {
+                continue;
+            }
+            String[] p = line.split("\t");
+            switch (p[0]) {
+                case "HEADER" -> {
+                    if (p.length >= 9) {
+                        header = p;
+                    }
+                }
+                case "ROW" -> {
+                    if (p.length >= 4) {
+                        rows.add(p);
+                    }
+                }
+                case "CELL" -> {
+                    if (p.length >= 7) {
+                        cells.put(p[1] + ":" + p[2], p);
+                    }
+                }
+                default -> {
+                    // cabecera OK
+                }
+            }
+        }
+
+        if (header == null) {
+            sender.sendMessage("§c[RustScan] Respuesta de heatmap incompleta.");
+            return;
+        }
+
+        String worldName = header[1];
+        int minX = Integer.parseInt(header[2]);
+        int maxX = Integer.parseInt(header[3]);
+        int minZ = Integer.parseInt(header[4]);
+        int maxZ = Integer.parseInt(header[5]);
+        String maxVal = header[6];
+        int peakX = Integer.parseInt(header[7]);
+        int peakZ = Integer.parseInt(header[8]);
+
+        sender.sendMessage("§b[RustScan] §fHeatmap §e" + worldName
+                + " §7(id " + scan.scanId + ", " + scan.type
+                + ", X " + minX + ".." + maxX + ", Z " + minZ + ".." + maxZ
+                + ", máx " + maxVal + " en [" + peakX + "," + peakZ + "])");
+
+        if (sender instanceof Player player) {
+            World world = Bukkit.getWorld(worldName);
+            for (String[] row : rows) {
+                int z = Integer.parseInt(row[1]);
+                String[] lvls = row[3].split(",");
+                Component line = Component.text(String.format(Locale.ROOT, "Z%3d ", z), NamedTextColor.GRAY);
+                for (int i = 0; i < lvls.length; i++) {
+                    int x = minX + i;
+                    int lvl = Integer.parseInt(lvls[i]);
+                    line = line.append(heatmapCell(player, world, worldName, x, z, lvl,
+                            cells.get(x + ":" + z)));
+                }
+                player.sendMessage(line);
+            }
+            sender.sendMessage("§7Leyenda: §8. §70 · §a■ §7bajo · §e■ §7medio · §6■ §7alto · §c■ §7pico (click para TP)");
+        } else {
+            for (String[] row : rows) {
+                int z = Integer.parseInt(row[1]);
+                sender.sendMessage(String.format(Locale.ROOT, "Z%3d | %s |", z, row[2]));
+            }
+            sender.sendMessage("§7Leyenda: . 0 · ░ bajo · ▒ medio · ▓ alto · █ pico");
+        }
+    }
+
+    private static Component heatmapCell(
+            Player player, World world, String worldName, int cx, int cz, int lvl, String[] info) {
+        if (lvl < 0) {
+            return Component.text(" ", NamedTextColor.DARK_GRAY);
+        }
+        String glyph = lvl == 0 ? "." : "■";
+        NamedTextColor color = switch (lvl) {
+            case 0 -> NamedTextColor.DARK_GRAY;
+            case 1 -> NamedTextColor.GREEN;
+            case 2 -> NamedTextColor.YELLOW;
+            case 3 -> NamedTextColor.GOLD;
+            default -> NamedTextColor.RED;
+        };
+        Component cell = Component.text(glyph, color);
+        if (world != null) {
+            int bx = cx * 16 + 8;
+            int bz = cz * 16 + 8;
+            int by = world.getHighestBlockYAt(bx, bz) + 1;
+            String cmd = player.getWorld().equals(world)
+                    ? "/tp " + bx + " " + by + " " + bz
+                    : "/execute in " + world.getKey() + " run tp @s " + bx + " " + by + " " + bz;
+            String hover = info == null
+                    ? worldName + " [" + cx + "," + cz + "] sin actividad (click TP)"
+                    : worldName + " [" + cx + "," + cz + "] valor " + info[4]
+                            + " (ent " + info[5] + ", tiles " + info[6] + ") · click TP";
+            cell = cell.clickEvent(ClickEvent.runCommand(cmd))
+                    .hoverEvent(HoverEvent.showText(Component.text(hover)));
+        }
+        return cell;
+    }
+
+    private ScanResult resolveScan(CommandSender sender, String scanId) {
+        ScanResult result = (scanId == null || scanId.isBlank())
+                ? lastResult
+                : history.find(scanId);
+        if (result == null) {
+            if (scanId == null || scanId.isBlank()) {
+                sender.sendMessage("§7[RustScan] Todavía no hay ningún escaneo disponible.");
+            } else {
+                sender.sendMessage("§c[RustScan] Escaneo no encontrado: " + scanId);
+            }
+        }
+        return result;
+    }
+
     public void exportLast(CommandSender sender, String format) {
         if (lastResult == null) {
             sender.sendMessage("§7[RustScan] Todavía no hay resultados para exportar.");
@@ -335,12 +592,14 @@ public final class ScanManager {
     public void reload(CommandSender sender) {
         plugin.reloadConfig();
         this.config = new Config(plugin);
+        this.metrics.start(this.config);
         this.watch.onReload();
         sender.sendMessage("§a[RustScan] Configuración recargada.");
     }
 
     public void shutdown() {
         watch.shutdown();
+        metrics.stop();
         if (active != null) {
             active.cancel();
             active = null;

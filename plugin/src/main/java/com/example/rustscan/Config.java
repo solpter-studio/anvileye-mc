@@ -36,6 +36,11 @@ public final class Config {
     public final int watchCooldownSeconds;
     public final String watchWebhookUrl;
 
+    public final boolean metricsEnabled;
+    public final String metricsBind;
+    public final int metricsPort;
+    public final String metricsPath;
+
     public Config(JavaPlugin plugin) {
         var c = plugin.getConfig();
 
@@ -68,6 +73,16 @@ public final class Config {
         this.watchCooldownSeconds = Math.max(0, c.getInt("watch.cooldown-seconds", 60));
         String url = c.getString("watch.webhook-url", "");
         this.watchWebhookUrl = url == null ? "" : url.trim();
+
+        this.metricsEnabled = c.getBoolean("metrics.enabled", false);
+        String bind = c.getString("metrics.bind", "127.0.0.1");
+        this.metricsBind = (bind == null || bind.isBlank()) ? "127.0.0.1" : bind.trim();
+        this.metricsPort = clamp(c.getInt("metrics.port", 9125), 1024, 65535);
+        String path = c.getString("metrics.path", "/metrics");
+        if (path == null || path.isBlank()) {
+            path = "/metrics";
+        }
+        this.metricsPath = path.startsWith("/") ? path : "/" + path;
     }
 
     private static int clamp(int value, int min, int max) {

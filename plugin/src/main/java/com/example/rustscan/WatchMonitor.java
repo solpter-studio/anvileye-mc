@@ -91,6 +91,8 @@ public final class WatchMonitor {
                 c.watchRadius,
                 null,
                 null,
+                null,
+                null,
                 false,
                 manager.worker(),
                 true,
@@ -147,6 +149,7 @@ public final class WatchMonitor {
         boolean deltaHit = spike != null && spike.delta >= c.watchDeltaThreshold;
 
         if (!thresholdHit && !deltaHit) {
+            manager.metrics().recordWatchRun(result, false);
             if (manual && initiator != null) {
                 String maxInfo = hotspot == null
                         ? "sin actividad"
@@ -161,11 +164,13 @@ public final class WatchMonitor {
         long now = System.currentTimeMillis();
         if (!manual && c.watchCooldownSeconds > 0
                 && (now - lastAlertMs) < c.watchCooldownSeconds * 1000L) {
+            manager.metrics().recordWatchRun(result, false);
             return;
         }
 
         lastAlertMs = now;
         alertsFired++;
+        manager.metrics().recordWatchRun(result, true);
 
         String alertType;
         String headline;

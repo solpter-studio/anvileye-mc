@@ -3,11 +3,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.4.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/RustScan-0.5.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
+METRICS_PORT=19125
 WEBHOOK_LOG="$SERVER/webhook-received.jsonl"
+METRICS_OUT="$SERVER/metrics-scrape.txt"
+HEALTH_OUT="$SERVER/health-scrape.json"
 
 mkdir -p "$SERVER/plugins/RustScan"
 
@@ -18,8 +21,9 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
 fi
 
 rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.4.0.jar"
-rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" "$WEBHOOK_LOG"
+cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-0.5.0.jar"
+rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
+       "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
 cat > "$SERVER/plugins/RustScan/config.yml" <<EOF
 max-radius: 16
@@ -53,6 +57,11 @@ watch:
   delta-threshold: 4.0
   cooldown-seconds: 0
   webhook-url: "http://127.0.0.1:${WEBHOOK_PORT}/webhook"
+metrics:
+  enabled: true
+  bind: "127.0.0.1"
+  port: ${METRICS_PORT}
+  path: "/metrics"
 export:
   directory: exports
 EOF
@@ -175,6 +184,8 @@ sleep 2
 echo "Ejecutando escaneos..."
 echo "rscan blocks minecraft:diamond_block 2 --y -64:-55" >&3
 sleep 3
+echo "rscan blocks minecraft:chest 0 --at 40,40" >&3
+sleep 2
 echo "rscan blocks minecraft:spawner 2" >&3
 sleep 2
 echo "rscan blocks minecraft:hopper 2" >&3
@@ -194,7 +205,7 @@ sleep 2
 echo "rscan entities 1 --all-worlds" >&3
 sleep 2
 
-echo "Probando watch + alertas + webhook + diff en Rust..."
+echo "Probando watch + alertas + webhook + clusters + heatmap + diff en Rust..."
 echo "rscan watch status" >&3
 sleep 1
 echo "rscan watch on" >&3
@@ -210,6 +221,10 @@ sleep 1
 
 echo "rscan watch now" >&3
 sleep 3
+echo "rscan clusters" >&3
+sleep 2
+echo "rscan heatmap" >&3
+sleep 2
 echo "rscan watch status" >&3
 sleep 1
 echo "rscan watch off" >&3
@@ -218,6 +233,12 @@ echo "rscan history 5" >&3
 sleep 1
 echo "rscan diff" >&3
 sleep 2
+echo "rscan metrics" >&3
+sleep 1
+
+echo "Consultando endpoint Prometheus /metrics y /health en vivo..."
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$METRICS_OUT"
+curl -fsS "http://127.0.0.1:${METRICS_PORT}/health" -o "$HEALTH_OUT"
 
 echo "rscan status" >&3
 sleep 1
@@ -243,12 +264,16 @@ exec 3>&-
 echo
 echo "=== Resultado de la prueba ==="
 perl -pe 's/\e\[[0-9;]*m//g' console.out \
-    | grep -E "RustScan|ALERTA|Webhook|Watch|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado" \
-    | tail -n 80 || true
+    | grep -E "RustScan|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
+    | tail -n 90 || true
 
 echo
-echo "=== Webhooks recibidos ==="
-cat "$WEBHOOK_LOG" 2>/dev/null || true
+echo "=== Prometheus /metrics (extracto) ==="
+grep -v '^#' "$METRICS_OUT" || true
+echo
+echo "=== /health ==="
+cat "$HEALTH_OUT" || true
+echo
 
 fail() {
     echo
@@ -260,12 +285,13 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 0.4.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
+grep -q "Núcleo RustScan versión 0.5.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "Optimización: palette omitió" <<<"$CLEAN" || fail "no se reportó el salto por palette"
 grep -q "ruta tile entities" <<<"$CLEAN" || fail "no se activó la ruta rápida de tile entities"
 grep -q "7 × minecraft:diamond_block" <<<"$CLEAN" || fail "no se contaron los 7 bloques de diamante"
+grep -q "1 × minecraft:chest en 1 chunks" <<<"$CLEAN" || fail "--at 40,40 no encontró el cofre en 1 chunk"
 grep -q "2 × minecraft:spawner" <<<"$CLEAN" || fail "no se contaron los 2 spawners"
 grep -q "3 × minecraft:hopper" <<<"$CLEAN" || fail "no se contaron los 3 hoppers"
 grep -q "5 × minecraft:spawner,minecraft:hopper" <<<"$CLEAN" || fail "no se contaron los 5 bloques multi-material"
@@ -285,10 +311,22 @@ grep -q "Watch desactivado" <<<"$CLEAN" || fail "watch off no desactivó el moni
 grep -q "Umbral de lag superado" <<<"$CLEAN" || fail "no se disparó la alerta por umbral de lag"
 grep -q "Pico de lag +7.0" <<<"$CLEAN" || fail "no se disparó la alerta por pico de lag (+7.0)"
 grep -q "Webhook enviado (HTTP 204)" <<<"$CLEAN" || fail "no se envió el webhook HTTP"
+grep -q "Clusters detectados" <<<"$CLEAN" || fail "no se ejecutó /rscan clusters"
+grep -q "40.0 (3 chunks" <<<"$CLEAN" || fail "clusters no agrupó la granja de 3 chunks (score 40.0)"
+grep -q "Heatmap world" <<<"$CLEAN" || fail "no se generó el heatmap"
+grep -q "máx 30.00 en \[0,0\]" <<<"$CLEAN" || fail "heatmap no ubicó el pico en [0,0]"
 grep -q "Historial reciente" <<<"$CLEAN" || fail "no se mostró el historial"
 grep -q "Diff " <<<"$CLEAN" || fail "no se ejecutó el diff en Rust"
 grep -q "ZOMBIE +5" <<<"$CLEAN" || fail "el diff no detectó +5 ZOMBIE"
 grep -q "HOPPER +1" <<<"$CLEAN" || fail "el diff no detectó +1 HOPPER"
+grep -q "Métricas Prometheus: ACTIVAS" <<<"$CLEAN" || fail "/rscan metrics no reportó servidor activo"
+grep -q "rustscan_server_tps " "$METRICS_OUT" || fail "/metrics no expuso rustscan_server_tps"
+grep -q "rustscan_watch_runs_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 rondas watch"
+grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 alertas watch"
+grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
+    || fail "/metrics no registró max_chunk_score=30.00 para world"
+grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
+grep -q '"version":"0.5.0"' "$HEALTH_OUT" || fail "/health no reportó versión 0.5.0"
 grep -q "Exportado:" <<<"$CLEAN" || fail "no se exportó ningún resultado"
 grep -q "Configuración recargada" <<<"$CLEAN" || fail "no se recargó la configuración"
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"

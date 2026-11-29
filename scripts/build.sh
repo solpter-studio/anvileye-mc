@@ -31,4 +31,4 @@ echo "[3/3] Empaquetando el plugin..."
 cd "$ROOT/plugin"
 mvn -q clean package
 
-echo "JAR generado: $ROOT/plugin/target/RustScan-0.4.0.jar"
+echo "JAR generado: $ROOT/plugin/target/RustScan-0.5.0.jar"

@@ -65,9 +65,16 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             }
             case "history" -> history(sender, args);
             case "diff" -> diff(sender, args);
+            case "clusters" -> clusters(sender, args);
+            case "heatmap" -> heatmap(sender, args);
             case "watch" -> {
                 if (require(sender, "rustscan.admin")) {
                     watch(sender, args);
+                }
+            }
+            case "metrics" -> {
+                if (require(sender, "rustscan.admin")) {
+                    plugin.scans().metrics().status(sender);
                 }
             }
             case "reload" -> {
@@ -124,8 +131,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 radius,
                 parsed.yMin,
                 parsed.yMax,
+                parsed.atX,
+                parsed.atZ,
                 parsed.export,
-                plugin.scans().worker());
+                plugin.scans().worker(),
+                false,
+                null);
 
         start(sender, session);
     }
@@ -194,8 +205,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 radius,
                 parsed.yMin,
                 parsed.yMax,
+                parsed.atX,
+                parsed.atZ,
                 parsed.export,
-                plugin.scans().worker());
+                plugin.scans().worker(),
+                false,
+                null);
 
         start(sender, session);
     }
@@ -232,8 +247,12 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 radius,
                 parsed.yMin,
                 parsed.yMax,
+                parsed.atX,
+                parsed.atZ,
                 parsed.export,
-                plugin.scans().worker());
+                plugin.scans().worker(),
+                false,
+                null);
 
         start(sender, session);
     }
@@ -255,6 +274,22 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         String idA = args.length > 1 ? args[1] : null;
         String idB = args.length > 2 ? args[2] : null;
         plugin.scans().diff(sender, idA, idB);
+    }
+
+    private void clusters(CommandSender sender, String[] args) {
+        String id = args.length > 1 ? args[1] : null;
+        plugin.scans().clusters(sender, id);
+    }
+
+    private void heatmap(CommandSender sender, String[] args) {
+        Parsed parsed = parse(args, 1);
+        if (parsed.error != null) {
+            sender.sendMessage("§c" + parsed.error);
+            return;
+        }
+        String id = parsed.positional.isEmpty() ? null : parsed.positional.get(0);
+        String worldFilter = parsed.worldNames.isEmpty() ? null : parsed.worldNames.get(0);
+        plugin.scans().heatmap(sender, id, worldFilter);
     }
 
     private void watch(CommandSender sender, String[] args) {
@@ -329,6 +364,19 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                         }
                         parsed.yMin = Integer.parseInt(range[0]);
                         parsed.yMax = Integer.parseInt(range[1]);
+                    }
+                    case "--at" -> {
+                        if (++i >= args.length) {
+                            parsed.error = "Falta el valor de --at (x,z).";
+                            return parsed;
+                        }
+                        String[] coords = args[i].split(",", 2);
+                        if (coords.length != 2) {
+                            parsed.error = "Formato de --at inválido. Usa x,z (ej: --at 32,32).";
+                            return parsed;
+                        }
+                        parsed.atX = Integer.parseInt(coords[0].trim());
+                        parsed.atZ = Integer.parseInt(coords[1].trim());
                     }
                     default -> {
                         if (arg.startsWith("--")) {
@@ -431,22 +479,24 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     private void usage(CommandSender sender) {
         sender.sendMessage("§bRustScan §7- comandos:");
-        sender.sendMessage("§f/rscan blocks <material[,material]> [radio] [--y min:max] "
+        sender.sendMessage("§f/rscan blocks <material[,material]> [radio] [--y min:max] [--at x,z] "
                 + "[--world <mundo[,mundo]>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan entities [radio] [--type <tipo>] "
+        sender.sendMessage("§f/rscan entities [radio] [--type <tipo>] [--at x,z] "
                 + "[--world <mundo[,mundo]>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan lag [radio] "
+        sender.sendMessage("§f/rscan lag [radio] [--at x,z] "
                 + "[--world <mundo[,mundo]>|--all-worlds] [--export]");
-        sender.sendMessage("§f/rscan status §7| §f/rscan cancel §7| §f/rscan export [json|csv]");
-        sender.sendMessage("§f/rscan history [n] §7| §f/rscan diff [idA] [idB] §7| §f/rscan watch <status|on|off|now>");
-        sender.sendMessage("§f/rscan reload");
+        sender.sendMessage("§f/rscan clusters [id] §7| §f/rscan heatmap [id] [--world <mundo>]");
+        sender.sendMessage("§f/rscan history [n] §7| §f/rscan diff [idA] [idB] §7| §f/rscan export [json|csv]");
+        sender.sendMessage("§f/rscan watch <status|on|off|now> §7| §f/rscan metrics §7| §f/rscan reload");
+        sender.sendMessage("§f/rscan status §7| §f/rscan cancel");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return filter(List.of("blocks", "entities", "lag", "status", "cancel",
-                    "export", "history", "diff", "watch", "reload", "help"), args[0]);
+            return filter(List.of("blocks", "entities", "lag", "clusters", "heatmap",
+                    "status", "cancel", "export", "history", "diff", "watch", "metrics",
+                    "reload", "help"), args[0]);
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
@@ -462,7 +512,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
             if (sub.equals("export")) {
                 return filter(List.of("json", "csv"), last);
             }
-            if (sub.equals("diff")) {
+            if (sub.equals("diff") || sub.equals("clusters") || sub.equals("heatmap")) {
                 return filter(plugin.scans().history().ids(), last);
             }
             if (sub.equals("watch")) {
@@ -489,7 +539,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         }
 
         if (last.startsWith("-")) {
-            List<String> flags = new ArrayList<>(List.of("--world", "--all-worlds", "--export"));
+            List<String> flags = new ArrayList<>(List.of("--world", "--all-worlds", "--export", "--at"));
             if (sub.equals("blocks")) {
                 flags.add("--y");
             }
@@ -548,6 +598,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         final List<String> worldNames = new ArrayList<>();
         Integer yMin;
         Integer yMax;
+        Integer atX;
+        Integer atZ;
         boolean export;
         boolean allWorlds;
         String entityType;

@@ -1,7 +1,7 @@
 use jni::objects::{JClass, JIntArray, JString};
 use jni::sys::{jdouble, jint, jstring};
 use jni::JNIEnv;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn to_java_string(env: &mut JNIEnv, s: String) -> jstring {
@@ -690,6 +690,456 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_diffScans(
     to_java_string(&mut env, output)
 }
 
+#[derive(Clone)]
+struct SpatialChunk {
+    world: String,
+    x: i32,
+    z: i32,
+    value: f64,
+    entities: i64,
+    tiles: i64,
+    hoppers: i64,
+    spawners: i64,
+}
+
+/// Agrupa chunks activos adyacentes (vecindad 4-conexa N/S/E/O) en clusters
+/// espaciales para detectar granjas multi-chunk o acumulaciones de bloques.
+///
+/// Entrada TSV:
+/// MODE<TAB>blocks|lag|entities
+/// MIN_VALUE<TAB>f64 (opcional)
+/// CHUNK<TAB>world<TAB>x<TAB>z<TAB>count<TAB>score<TAB>entities<TAB>tiles<TAB>hoppers<TAB>spawners
+///
+/// Salida TSV:
+/// OK
+/// CLUSTER<TAB>world<TAB>chunkCount<TAB>totalValue<TAB>peakX<TAB>peakZ<TAB>minX<TAB>maxX<TAB>minZ<TAB>maxZ<TAB>entities<TAB>tiles<TAB>hoppers<TAB>spawners
+fn find_clusters(input: &str) -> Result<String, String> {
+    let mut mode = "lag".to_string();
+    let mut min_value = 0.0001f64;
+    let mut map: BTreeMap<(String, i32, i32), SpatialChunk> = BTreeMap::new();
+
+    for (line_no, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts[0] {
+            "MODE" => {
+                if parts.len() >= 2 {
+                    mode = parts[1].to_string();
+                }
+            }
+            "MIN_VALUE" => {
+                if parts.len() >= 2 {
+                    min_value = parts[1]
+                        .parse()
+                        .map_err(|_| format!("línea {}: MIN_VALUE inválido", line_no + 1))?;
+                }
+            }
+            "CHUNK" => {
+                if parts.len() < 10 {
+                    return Err(format!("línea {}: CHUNK incompleto", line_no + 1));
+                }
+                let world = parts[1].to_string();
+                let x: i32 = parts[2]
+                    .parse()
+                    .map_err(|_| format!("línea {}: x inválido", line_no + 1))?;
+                let z: i32 = parts[3]
+                    .parse()
+                    .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
+                let count: i64 = parts[4]
+                    .parse()
+                    .map_err(|_| format!("línea {}: count inválido", line_no + 1))?;
+                let score: f64 = parts[5]
+                    .parse()
+                    .map_err(|_| format!("línea {}: score inválido", line_no + 1))?;
+                let entities: i64 = parts[6]
+                    .parse()
+                    .map_err(|_| format!("línea {}: entities inválido", line_no + 1))?;
+                let tiles: i64 = parts[7]
+                    .parse()
+                    .map_err(|_| format!("línea {}: tiles inválido", line_no + 1))?;
+                let hoppers: i64 = parts[8]
+                    .parse()
+                    .map_err(|_| format!("línea {}: hoppers inválido", line_no + 1))?;
+                let spawners: i64 = parts[9]
+                    .parse()
+                    .map_err(|_| format!("línea {}: spawners inválido", line_no + 1))?;
+
+                let value = match mode.as_str() {
+                    "blocks" => count as f64,
+                    "entities" => {
+                        if score > 0.0 {
+                            score
+                        } else {
+                            entities as f64
+                        }
+                    }
+                    _ => score,
+                };
+
+                if value >= min_value {
+                    map.insert(
+                        (world.clone(), x, z),
+                        SpatialChunk {
+                            world,
+                            x,
+                            z,
+                            value,
+                            entities,
+                            tiles,
+                            hoppers,
+                            spawners,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut visited: BTreeSet<(String, i32, i32)> = BTreeSet::new();
+    let mut clusters: Vec<(
+        String,
+        usize,
+        f64,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i64,
+        i64,
+        i64,
+        i64,
+    )> = Vec::new();
+
+    for key in map.keys() {
+        if visited.contains(key) {
+            continue;
+        }
+        let mut queue = VecDeque::new();
+        queue.push_back(key.clone());
+        visited.insert(key.clone());
+
+        let first = &map[key];
+        let world = first.world.clone();
+        let mut chunk_count = 0usize;
+        let mut total_value = 0.0f64;
+        let mut peak_val = -1.0f64;
+        let mut peak_x = first.x;
+        let mut peak_z = first.z;
+        let mut min_x = first.x;
+        let mut max_x = first.x;
+        let mut min_z = first.z;
+        let mut max_z = first.z;
+        let mut entities = 0i64;
+        let mut tiles = 0i64;
+        let mut hoppers = 0i64;
+        let mut spawners = 0i64;
+
+        while let Some(cur_key) = queue.pop_front() {
+            let c = &map[&cur_key];
+            chunk_count += 1;
+            total_value += c.value;
+            entities += c.entities;
+            tiles += c.tiles;
+            hoppers += c.hoppers;
+            spawners += c.spawners;
+
+            if c.value > peak_val
+                || ((c.value - peak_val).abs() < 1e-9 && (c.x, c.z) < (peak_x, peak_z))
+            {
+                peak_val = c.value;
+                peak_x = c.x;
+                peak_z = c.z;
+            }
+            min_x = min_x.min(c.x);
+            max_x = max_x.max(c.x);
+            min_z = min_z.min(c.z);
+            max_z = max_z.max(c.z);
+
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nkey = (world.clone(), c.x + dx, c.z + dz);
+                if map.contains_key(&nkey) && visited.insert(nkey.clone()) {
+                    queue.push_back(nkey);
+                }
+            }
+        }
+
+        clusters.push((
+            world,
+            chunk_count,
+            total_value,
+            peak_x,
+            peak_z,
+            min_x,
+            max_x,
+            min_z,
+            max_z,
+            entities,
+            tiles,
+            hoppers,
+            spawners,
+        ));
+    }
+
+    clusters.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.1.cmp(&a.1))
+            .then(a.0.cmp(&b.0))
+            .then(a.3.cmp(&b.3))
+            .then(a.4.cmp(&b.4))
+    });
+
+    let mut out = String::from("OK\n");
+    for c in clusters {
+        out.push_str(&format!(
+            "CLUSTER\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            c.0, c.1, c.2, c.3, c.4, c.5, c.6, c.7, c.8, c.9, c.10, c.11, c.12
+        ));
+    }
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_rustscan_NativeBridge_findClusters(
+    mut env: JNIEnv,
+    _class: JClass,
+    input: JString,
+) -> jstring {
+    let text: String = match env.get_string(&input) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(e) => return to_java_string(&mut env, error_line(format!("input: {e}"))),
+    };
+
+    let output = match catch_unwind(AssertUnwindSafe(|| find_clusters(&text))) {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => error_line(e),
+        Err(_) => error_line("panic en findClusters"),
+    };
+
+    to_java_string(&mut env, output)
+}
+
+/// Genera un mapa de calor 2D de los chunks escaneados de un mundo.
+///
+/// Entrada TSV:
+/// MODE<TAB>blocks|lag|entities
+/// WORLD<TAB>worldName (opcional; si falta, elige el mundo con mayor actividad)
+/// MAX_SIZE<TAB>usize (opcional, por defecto 15)
+/// CHUNK<TAB>world<TAB>x<TAB>z<TAB>count<TAB>score<TAB>entities<TAB>tiles
+///
+/// Salida TSV:
+/// OK
+/// HEADER<TAB>world<TAB>minX<TAB>maxX<TAB>minZ<TAB>maxZ<TAB>maxVal<TAB>peakX<TAB>peakZ
+/// ROW<TAB>z<TAB>asciiRow<TAB>csvLevels
+/// CELL<TAB>x<TAB>z<TAB>level<TAB>value<TAB>entities<TAB>tiles
+fn render_heatmap(input: &str) -> Result<String, String> {
+    let mut mode = "lag".to_string();
+    let mut requested_world: Option<String> = None;
+    let mut max_size: i32 = 15;
+    let mut by_world: BTreeMap<String, BTreeMap<(i32, i32), (f64, i64, i64)>> = BTreeMap::new();
+
+    for (line_no, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts[0] {
+            "MODE" => {
+                if parts.len() >= 2 {
+                    mode = parts[1].to_string();
+                }
+            }
+            "WORLD" => {
+                if parts.len() >= 2 && !parts[1].is_empty() {
+                    requested_world = Some(parts[1].to_string());
+                }
+            }
+            "MAX_SIZE" => {
+                if parts.len() >= 2 {
+                    max_size = parts[1].parse::<i32>().unwrap_or(15).clamp(3, 31);
+                }
+            }
+            "CHUNK" => {
+                if parts.len() < 8 {
+                    return Err(format!("línea {}: CHUNK incompleto", line_no + 1));
+                }
+                let world = parts[1].to_string();
+                let x: i32 = parts[2]
+                    .parse()
+                    .map_err(|_| format!("línea {}: x inválido", line_no + 1))?;
+                let z: i32 = parts[3]
+                    .parse()
+                    .map_err(|_| format!("línea {}: z inválido", line_no + 1))?;
+                let count: i64 = parts[4]
+                    .parse()
+                    .map_err(|_| format!("línea {}: count inválido", line_no + 1))?;
+                let score: f64 = parts[5]
+                    .parse()
+                    .map_err(|_| format!("línea {}: score inválido", line_no + 1))?;
+                let entities: i64 = parts[6]
+                    .parse()
+                    .map_err(|_| format!("línea {}: entities inválido", line_no + 1))?;
+                let tiles: i64 = parts[7]
+                    .parse()
+                    .map_err(|_| format!("línea {}: tiles inválido", line_no + 1))?;
+
+                let val = match mode.as_str() {
+                    "blocks" => count as f64,
+                    "entities" => entities as f64,
+                    _ => score,
+                };
+
+                by_world
+                    .entry(world)
+                    .or_default()
+                    .insert((x, z), (val, entities, tiles));
+            }
+            _ => {}
+        }
+    }
+
+    if by_world.is_empty() {
+        return Err("sin chunks para generar heatmap".to_string());
+    }
+
+    let world = match requested_world {
+        Some(w) => {
+            if !by_world.contains_key(&w) {
+                return Err(format!("el escaneo no contiene chunks del mundo {}", w));
+            }
+            w
+        }
+        None => by_world
+            .iter()
+            .max_by(|a, b| {
+                let sa: f64 = a.1.values().map(|v| v.0).sum();
+                let sb: f64 = b.1.values().map(|v| v.0).sum();
+                sa.partial_cmp(&sb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(b.0.cmp(a.0))
+            })
+            .map(|(w, _)| w.clone())
+            .unwrap(),
+    };
+
+    let grid = &by_world[&world];
+    let mut min_x = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut min_z = i32::MAX;
+    let mut max_z = i32::MIN;
+    let mut max_val = 0.0f64;
+    let mut peak = (0i32, 0i32);
+
+    for (&(x, z), &(val, _, _)) in grid {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+        if val > max_val || (max_val == 0.0 && peak == (0, 0)) {
+            if val > max_val {
+                max_val = val;
+                peak = (x, z);
+            }
+        }
+    }
+
+    if max_val == 0.0 {
+        peak = ((min_x + max_x) / 2, (min_z + max_z) / 2);
+    }
+
+    if max_x - min_x + 1 > max_size {
+        let half = max_size / 2;
+        min_x = (peak.0 - half).max(min_x);
+        max_x = (min_x + max_size - 1).min(max_x);
+        min_x = (max_x - max_size + 1).max(min_x);
+    }
+    if max_z - min_z + 1 > max_size {
+        let half = max_size / 2;
+        min_z = (peak.1 - half).max(min_z);
+        max_z = (min_z + max_size - 1).min(max_z);
+        min_z = (max_z - max_size + 1).max(min_z);
+    }
+
+    let mut out = String::from("OK\n");
+    out.push_str(&format!(
+        "HEADER\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\n",
+        world, min_x, max_x, min_z, max_z, max_val, peak.0, peak.1
+    ));
+
+    let mut cell_lines = String::new();
+    for z in min_z..=max_z {
+        let mut ascii = String::new();
+        let mut levels = Vec::new();
+        for x in min_x..=max_x {
+            match grid.get(&(x, z)) {
+                None => {
+                    ascii.push(' ');
+                    levels.push("-1");
+                }
+                Some(&(val, ent, tiles)) => {
+                    let (ch, lvl) = if val <= 0.0 || max_val <= 0.0 {
+                        ('.', 0)
+                    } else {
+                        let r = val / max_val;
+                        if r >= 0.80 {
+                            ('█', 4)
+                        } else if r >= 0.50 {
+                            ('▓', 3)
+                        } else if r >= 0.25 {
+                            ('▒', 2)
+                        } else {
+                            ('░', 1)
+                        }
+                    };
+                    ascii.push(ch);
+                    levels.push(match lvl {
+                        0 => "0",
+                        1 => "1",
+                        2 => "2",
+                        3 => "3",
+                        _ => "4",
+                    });
+                    if lvl > 0 {
+                        cell_lines.push_str(&format!(
+                            "CELL\t{}\t{}\t{}\t{:.2}\t{}\t{}\n",
+                            x, z, lvl, val, ent, tiles
+                        ));
+                    }
+                }
+            }
+        }
+        out.push_str(&format!("ROW\t{}\t{}\t{}\n", z, ascii, levels.join(",")));
+    }
+
+    out.push_str(&cell_lines);
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_rustscan_NativeBridge_renderHeatmap(
+    mut env: JNIEnv,
+    _class: JClass,
+    input: JString,
+) -> jstring {
+    let text: String = match env.get_string(&input) {
+        Ok(s) => s.to_string_lossy().into_owned(),
+        Err(e) => return to_java_string(&mut env, error_line(format!("input: {e}"))),
+    };
+
+    let output = match catch_unwind(AssertUnwindSafe(|| render_heatmap(&text))) {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => error_line(e),
+        Err(_) => error_line("panic en renderHeatmap"),
+    };
+
+    to_java_string(&mut env, output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +1246,48 @@ mod tests {
     fn diff_rejects_incompatible_types() {
         let input = "A_META\tblocks\t7\t25\nB_META\tlag\t25\t25\n";
         assert!(diff_scans(input).is_err());
+    }
+
+    #[test]
+    fn clusters_group_orthogonal_farm_chunks() {
+        let input = "MODE\tlag\n\
+                     CHUNK\tworld\t0\t0\t0\t25.0\t25\t0\t0\t0\n\
+                     CHUNK\tworld\t1\t1\t0\t24.0\t0\t4\t2\t2\n\
+                     CHUNK\tworld\t2\t1\t0\t14.0\t0\t2\t2\t0\n\
+                     CHUNK\tworld\t2\t2\t0\t2.0\t0\t1\t0\t0\n";
+        let out = find_clusters(input).unwrap();
+        let clusters: Vec<&str> = out.lines().filter(|l| l.starts_with("CLUSTER\t")).collect();
+        assert_eq!(clusters.len(), 2);
+        // Cluster 1: {[1,1], [2,1], [2,2]} -> 3 chunks, score 40.0, peak [1,1]
+        assert_eq!(
+            clusters[0],
+            "CLUSTER\tworld\t3\t40.00\t1\t1\t1\t2\t1\t2\t0\t7\t4\t2"
+        );
+        // Cluster 2: {[0,0]} -> 1 chunk, score 25.0
+        assert_eq!(
+            clusters[1],
+            "CLUSTER\tworld\t1\t25.00\t0\t0\t0\t0\t0\t0\t25\t0\t0\t0"
+        );
+    }
+
+    #[test]
+    fn heatmap_builds_normalized_grid() {
+        let input = "MODE\tlag\n\
+                     WORLD\tworld\n\
+                     CHUNK\tworld\t0\t0\t0\t20.0\t20\t0\n\
+                     CHUNK\tworld\t1\t0\t0\t10.0\t10\t0\n\
+                     CHUNK\tworld\t0\t1\t0\t0.0\t0\t0\n\
+                     CHUNK\tworld\t1\t1\t0\t4.0\t4\t0\n";
+        let out = render_heatmap(input).unwrap();
+        assert!(out.contains("HEADER\tworld\t0\t1\t0\t1\t20.00\t0\t0"));
+        assert!(out.contains("ROW\t0\t█▓\t4,3"));
+        assert!(out.contains("ROW\t1\t.░\t0,1"));
+        assert!(out.contains("CELL\t0\t0\t4\t20.00\t20\t0"));
+    }
+
+    #[test]
+    fn heatmap_rejects_missing_world() {
+        let input = "MODE\tlag\nWORLD\tnether\nCHUNK\tworld\t0\t0\t0\t10.0\t10\t0\n";
+        assert!(render_heatmap(input).is_err());
     }
 }
