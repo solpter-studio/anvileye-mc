@@ -471,6 +471,12 @@ impl EngineState {
                 outcome.corrupt_chunks
             ));
         }
+        if outcome.corrupt_players > 0 {
+            out.push_str(&format!(
+                "LINE\t§eAviso: §7{} archivos playerdata/*.dat corruptos omitidos.\n",
+                outcome.corrupt_players
+            ));
+        }
 
         if outcome.auto_export {
             let exp_dir = self.export_dir();

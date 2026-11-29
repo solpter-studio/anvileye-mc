@@ -205,6 +205,7 @@ pub struct OfflineOutcome {
     pub regions_total: usize,
     pub regions_done: usize,
     pub corrupt_chunks: i32,
+    pub corrupt_players: i32,
     pub threads_used: usize,
     pub cancelled: bool,
     pub auto_export: bool,
@@ -352,6 +353,7 @@ struct WorkerAcc {
     health: HealthSummary,
     audit: AuditSummary,
     players_scanned: i32,
+    corrupt_players: i32,
 }
 
 impl WorkerAcc {
@@ -433,6 +435,7 @@ impl WorkerAcc {
         self.audit.warn_count += other.audit.warn_count;
         self.audit.players_scanned += other.audit.players_scanned;
         self.players_scanned += other.players_scanned;
+        self.corrupt_players += other.corrupt_players;
     }
 }
 
@@ -612,6 +615,7 @@ pub fn run_offline_scan(
         regions_total: jobs.len(),
         regions_done,
         corrupt_chunks: acc.corrupt_chunks,
+        corrupt_players: acc.corrupt_players,
         threads_used,
         cancelled,
         auto_export: req.auto_export,
@@ -1594,7 +1598,7 @@ fn process_player_file(
         return;
     };
     let Ok(nbt_bytes) = decompress_dat(&raw) else {
-        acc.corrupt_chunks += 1;
+        acc.corrupt_players += 1;
         return;
     };
     let player_label = usercache
@@ -1609,7 +1613,7 @@ fn process_player_file(
             max_potion_amplifier: cfg.audit_max_potion_amplifier,
         };
         let Ok(res) = nbt::parse_player_audit(&nbt_bytes, &player_label, &rules) else {
-            acc.corrupt_chunks += 1;
+            acc.corrupt_players += 1;
             return;
         };
         acc.players_scanned += 1;
@@ -1623,7 +1627,7 @@ fn process_player_file(
     }
 
     let Ok(res) = nbt::parse_player_items(&nbt_bytes, &req.targets) else {
-        acc.corrupt_chunks += 1;
+        acc.corrupt_players += 1;
         return;
     };
     acc.players_scanned += 1;

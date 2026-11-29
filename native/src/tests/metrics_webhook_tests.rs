@@ -553,5 +553,110 @@ fn web_dashboard_api_endpoints_csv_clusters_diff_and_bearer_token_auth() {
     assert!(csv_resp.contains("Content-Disposition: attachment; filename=\"web00002-lag.csv\""));
     assert!(csv_resp.contains("world,chunkX,chunkZ,count,score"));
 
+    // 4) Bug #3: /metrics también exige auth_token
+    let metrics_unauth = send_raw_http(
+        port,
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(metrics_unauth.starts_with("HTTP/1.1 401 Unauthorized"), "{metrics_unauth}");
+    assert!(metrics_unauth.contains("WWW-Authenticate: Bearer"), "{metrics_unauth}");
+    let metrics_auth = send_raw_http(
+        port,
+        &format!("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"),
+    );
+    assert!(metrics_auth.starts_with("HTTP/1.1 200 OK"), "{metrics_auth}");
+
+    // 5) Bug #4: /api/scan/ vacío -> 404 y /api/diff?a=&b= -> 400 (sin fallback silencioso)
+    let empty_scan = send_raw_http(
+        port,
+        &format!("GET /api/scan/ HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"),
+    );
+    assert!(empty_scan.starts_with("HTTP/1.1 404 Not Found"), "{empty_scan}");
+    let empty_diff = send_raw_http(
+        port,
+        &format!("GET /api/diff?a=&b= HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}"),
+    );
+    assert!(empty_diff.starts_with("HTTP/1.1 400 Bad Request"), "{empty_diff}");
+
+    rt.stop();
+}
+
+#[test]
+fn http_hardening_slowloris_large_cookies_fragmented_tcp_and_url_encoded_token() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Instant;
+
+    let port = pick_free_port();
+    let mut cfg = EngineConfig::default();
+    cfg.metrics_enabled = true;
+    cfg.metrics_bind = "127.0.0.1".into();
+    cfg.metrics_port = port;
+    cfg.metrics_web_enabled = true;
+    cfg.metrics_auth_token = "s3cr+t/tok=1%2".into();
+
+    let mut rt = MetricsRuntime::default();
+    rt.configure(&cfg);
+
+    // 1) Bug #1: 2 sockets Slowloris 0-byte abiertos NO deben bloquear /health (<300 ms)
+    let _idle1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let _idle2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let t0 = Instant::now();
+    let health = send_raw_http(
+        port,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+    assert!(
+        elapsed_ms < 500,
+        "Slowloris bloqueó /health durante {elapsed_ms} ms"
+    );
+
+    // 2) Bug #2a: Cookie > 2.5 KiB antes de Authorization: Bearer -> 200 OK
+    let big_cookie = "x".repeat(2600);
+    let big_req = format!(
+        "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: session={big_cookie}\r\nAuthorization: Bearer s3cr+t/tok=1%2\r\nConnection: close\r\n\r\n"
+    );
+    let big_resp = send_raw_http(port, &big_req);
+    assert!(big_resp.starts_with("HTTP/1.1 200 OK"), "{big_resp}");
+
+    // 3) Bug #2b: Headers divididos en 2 segmentos TCP -> 200 OK
+    let mut split = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    split.set_nodelay(true).unwrap();
+    split.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    split
+        .write_all(b"GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .unwrap();
+    split.flush().unwrap();
+    thread::sleep(Duration::from_millis(60));
+    split
+        .write_all(b"Authorization: Bearer s3cr+t/tok=1%2\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    split.flush().unwrap();
+    let mut split_resp = String::new();
+    split.read_to_string(&mut split_resp).unwrap();
+    assert!(split_resp.starts_with("HTTP/1.1 200 OK"), "{split_resp}");
+
+    // 4) Bug #2c: Headers > 16 KiB -> 431 Request Header Fields Too Large
+    let huge_req = format!(
+        "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {}\r\n\r\n",
+        "A".repeat(17 * 1024)
+    );
+    let huge_resp = send_raw_http(port, &huge_req);
+    assert!(
+        huge_resp.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+        "{huge_resp}"
+    );
+
+    // 5) Bug #3b: ?token= URL-encoded con +, /, =, % -> 200 OK
+    let enc_resp = send_raw_http(
+        port,
+        "GET /api/overview?token=s3cr%2Bt%2Ftok%3D1%252 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert!(enc_resp.starts_with("HTTP/1.1 200 OK"), "{enc_resp}");
+
+    drop(_idle1);
+    drop(_idle2);
     rt.stop();
 }

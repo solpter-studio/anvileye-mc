@@ -936,6 +936,8 @@ fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
     let uuid = "11111111-2222-3333-4444-555555555555";
     let gz = compress_bytes(1, &build_playerdata_nbt(false));
     fs::write(pdir.join(format!("{uuid}.dat")), gz).unwrap();
+    // Archivo playerdata corrupto para verificar contador corrupt_players separado (Bug #5)
+    fs::write(pdir.join("99999999-9999-9999-9999-999999999999.dat"), b"not-nbt").unwrap();
     // usercache.json en la carpeta del servidor (padre de world)
     fs::write(
         tmp.path().join("usercache.json"),
@@ -952,6 +954,8 @@ fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
     .unwrap();
     let out = run_offline_scan(&req, &EngineConfig::default(), "plr00001".into()).unwrap();
     assert_eq!(out.players_scanned, 1);
+    assert_eq!(out.corrupt_chunks, 0);
+    assert_eq!(out.corrupt_players, 1);
     assert_eq!(out.record.total, 42); // 10 inv + 32 ender shulker
     assert_eq!(out.record.containers.len(), 2);
     assert_eq!(out.record.containers[0].kind, "PLAYER:StevePro:EnderChest");
@@ -967,6 +971,11 @@ fn anvil_offline_playerdata_usercache_inventory_and_enderchest() {
     assert!(rendered.contains("42 × §eminecraft:netherite_ingot"), "{rendered}");
     assert!(rendered.contains("PLAYER:StevePro:EnderChest"), "{rendered}");
     assert!(rendered.contains("Offline (playerdata): §f1 jugadores"), "{rendered}");
+    assert!(
+        rendered.contains("1 archivos playerdata/*.dat corruptos omitidos"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("chunks corruptos"), "{rendered}");
 }
 
 #[test]

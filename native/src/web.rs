@@ -83,7 +83,10 @@ pub fn render_history_json(scans: &[ScanRecord]) -> String {
 
 pub fn find_scan<'a>(scans: &'a [ScanRecord], id: &str) -> Option<&'a ScanRecord> {
     let key = id.trim();
-    if key.is_empty() || key.eq_ignore_ascii_case("latest") {
+    if key.is_empty() {
+        return None;
+    }
+    if key.eq_ignore_ascii_case("latest") {
         return scans.last();
     }
     let needle = key.to_ascii_lowercase();
