@@ -522,7 +522,7 @@ fn web_dashboard_api_endpoints_csv_clusters_diff_and_bearer_token_auth() {
     // 2) Con ?token= -> 200 OK en HTML dashboard
     let html = send_raw_http(port, "GET /?token=secret123 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     assert!(html.starts_with("HTTP/1.1 200 OK"), "{html}");
-    assert!(html.contains("<title>RustScan Dashboard</title>"), "{html}");
+    assert!(html.contains("<title>RustScan — Dashboard</title>"), "{html}");
 
     // 3) Con Authorization: Bearer -> /api/overview, /api/history, /api/scan/latest, .csv, /api/clusters/latest, /api/diff
     let auth = "Authorization: Bearer secret123\r\nConnection: close\r\n\r\n";

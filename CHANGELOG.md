@@ -20,12 +20,12 @@ Primera versión estable lista para producción, con motor **Rust-first (~80 % R
   - Detecta ítems prohibidos configurables, spawn eggs, encantamientos imposibles o incompatibles (sin falsos positivos en libros encantados), stacks ilegales (incl. `*_spear` y `*_nautilus_armor`) y pociones modificadas.
   - Detecta archivos `.mca` truncados, chunks corruptos con coordenadas exactas, NBT bloat / posibles book-bans por tile entity y granjas dormidas.
 - **Panel Web interactivo y Prometheus embebidos en Rust (`/rscan web`, `/rscan metrics`):**
-  - Dashboard HTML/Canvas autocontenido (Heatmap 2D con zoom/pan/copy-`/tp`, tablas de ítems/jugadores y hallazgos, clusters BFS, diff visual, sparkline TPS/MSPT y descarga JSON/CSV).
+  - **Dashboard rediseñado** (`native/src/dashboard.html`): workspace espacial tipo devtool con heatmap 2D (zoom/pan/copy-`/tp`), inspector de chunk, tablas densas de ítems/jugadores y hallazgos, clusters BFS, diff visual, sparkline TPS/MSPT y descarga JSON/CSV.
   - API JSON (`/api/overview`, `/api/history`, `/api/scan/<id>`, `/api/scan/<id>.csv`, `/api/clusters/<id>`, `/api/diff`), `/metrics` Prometheus y `/health`.
 - **Endurecimiento de seguridad y estabilidad (QA Red-Team Rondas 1–3):**
   - Escape HTML `esc()` + cabeceras `CSP`, `X-Content-Type-Options: nosniff` y `X-Frame-Options: DENY` contra DOM XSS.
   - Concurrencia HTTP acotada anti-Slowloris (`MAX_CONCURRENT_HTTP = 16`, `503`), lectura completa de headers hasta `\r\n\r\n` (`16 KiB` máx → `431`, timeout → `408`, EOF incompleto → `400`), soporte `HEAD`, `Allow: GET, HEAD` en `405`.
-  - Autenticación `metrics.auth-token` aplicada a `/`, `/api/*` y `/metrics` con comparación en tiempo constante (`ct_eq`), esquema `Bearer` case-insensitive y URL-decoding en `?token=`.
+  - Autenticación `metrics.auth-token` aplicada a `/api/*` y `/metrics` con comparación en tiempo constante (`ct_eq`), esquema `Bearer` case-insensitive y URL-decoding en `?token=`. El shell estático de `/` se sirve sin datos para permitir recarga (F5), con modal de token y `sessionStorage`.
   - Protección contra bombas de descompresión (`64 MiB` límite), tope `MAX_DEPTH = 96`, tope `MAX_PALETTE_ENTRIES = 4096` y neutralización de CSV Formula Injection.
   - Persistencia completa de `containers` y `findings` en `history/*.tsv` tras reinicios y apagado limpio sin `IllegalPluginAccessException`.
 - **CI multiplataforma (`.github/workflows/ci.yml`):**
