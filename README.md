@@ -15,14 +15,12 @@
 
 ---
 
-## Why RustScan? (The Offline Forensic Companion to Spark)
+## Key Features
 
-| Tool | Best For | Offline `.mca` & `playerdata`? | Shulkers / Anti-Illegals / Book-Bans? |
-|---|---|---|---|
-| **Spark** | Real-time CPU / GC / MSPT profiling | No | No |
-| **Chunky** | World pre-generation & chunk trimming | Writes/generates | No |
-| **CoreProtect** | Historical block/container logging (DB) | Only since install | No offline EnderChest / `.mca` audit |
-| **RustScan** | **Zero-lag parallel offline world auditing** | **Yes (155k–217k chunks/s)** | **Yes (blocks, shulkers, bundles, `playerdata`, 32k enchants, corrupt chunks)** |
+- **Parallel Offline Anvil Scanner (`.mca` / `.mcc`):** scans unloaded worlds directly on Rust worker threads at **155k–217k chunks/s** with **zero main-thread lag** (Zlib, GZip, uncompressed & **LZ4** with XXHash32 verification).
+- **Item, Shulker & `playerdata` Finder:** locates stashes across chests, barrels, hoppers, shulkers, bundles, item frames, mob inventories, offline `playerdata`, EnderChests & `RootVehicle`.
+- **Anti-Illegals & Chunk Health Audits:** detects banned items, 32k/conflicting enchantments, illegal stacks, hacked potions, corrupt chunks, book-ban NBT bloat & dormant lag farms.
+- **Live Lag Analysis & Embedded Web UI:** 4-connected BFS hotspot clusters, interactive 2D heatmaps, scan `diff`, periodic lag `watch` with webhooks, and Prometheus `/metrics`.
 
 ---
 
