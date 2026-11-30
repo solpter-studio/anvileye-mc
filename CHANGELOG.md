@@ -20,7 +20,7 @@ Primera versión estable lista para producción, con motor **Rust-first (~80 % R
   - Detecta ítems prohibidos configurables, spawn eggs, encantamientos imposibles o incompatibles (sin falsos positivos en libros encantados), stacks ilegales (incl. `*_spear` y `*_nautilus_armor`) y pociones modificadas.
   - Detecta archivos `.mca` truncados, chunks corruptos con coordenadas exactas, NBT bloat / posibles book-bans por tile entity y granjas dormidas.
 - **Panel Web interactivo y Prometheus embebidos en Rust (`/rscan web`, `/rscan metrics`):**
-  - **Dashboard rediseñado** (`native/src/dashboard.html`): workspace espacial tipo devtool con heatmap 2D (zoom/pan/copy-`/tp`), inspector de chunk, tablas densas de ítems/jugadores y hallazgos, clusters BFS, diff visual, sparkline TPS/MSPT y descarga JSON/CSV.
+  - **Dashboard rediseñado** (`native/src/dashboard.html`): workspace **map-first** con heatmap a sangre, pines de hallazgos/contenedores, filmstrip de escaneos, bottom sheet contextual, tablas densas, clusters BFS, diff visual y descarga JSON/CSV.
   - API JSON (`/api/overview`, `/api/history`, `/api/scan/<id>`, `/api/scan/<id>.csv`, `/api/clusters/<id>`, `/api/diff`), `/metrics` Prometheus y `/health`.
 - **Endurecimiento de seguridad y estabilidad (QA Red-Team Rondas 1–3):**
   - Escape HTML `esc()` + cabeceras `CSP`, `X-Content-Type-Options: nosniff` y `X-Frame-Options: DENY` contra DOM XSS.

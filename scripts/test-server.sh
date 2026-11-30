@@ -529,7 +529,7 @@ grep -q "Desglose: prohibidos 1 · encantamientos 1 · stacks 1 · pociones 0" <
 grep -q "Panel Web interactivo: http://127.0.0.1:${METRICS_PORT}/" <<<"$CLEAN" \
     || fail "/rscan web no mostró la URL del Panel Web interactivo"
 
-grep -q "<title>RustScan Dashboard</title>" "$WEB_HTML" || fail "GET / no devolvió el HTML del Panel Web"
+grep -q "<title>RustScan — Dashboard</title>" "$WEB_HTML" || fail "GET / no devolvió el HTML del Panel Web"
 grep -q "severity,category,world,chunkX,chunkZ,x,y,z,nbtBytes,riskScore,detail" "$WEB_CSV" \
     || fail "GET /api/scan/latest.csv no devolvió CSV de hallazgos para audit"
 python3 - "$WEB_OV" "$WEB_HIST" "$WEB_SCAN" "$WEB_CLUST" <<'PY' || fail "API JSON del Panel Web inválida"
