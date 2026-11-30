@@ -10,7 +10,16 @@
     <packaging>jar</packaging>
 
     <name>RustScan</name>
-    <description>Escaneo de regiones para Paper con nucleo Rust</description>
+    <description>Escaneo de regiones para Paper/Folia con nucleo Rust</description>
+    <organization>
+        <name>Solpter Studio</name>
+    </organization>
+    <developers>
+        <developer>
+            <name>Agustin</name>
+            <organization>Solpter Studio</organization>
+        </developer>
+    </developers>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

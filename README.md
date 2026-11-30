@@ -157,6 +157,7 @@ externas), verifica que los 5 binarios estén embebidos y ensambla el JAR
 universal con su archivo `.sha256`.
 
 - **Linux:** requiere glibc 2.34+ (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl no está soportado).
+- **Autores:** Agustin & **Solpter Studio** (Modrinth).
 - **Licencia:** MIT (`LICENSE`). Ver `THIRD_PARTY_LICENSES.md` para las licencias permisivas de los crates Rust enlazados estáticamente.
 
 ---

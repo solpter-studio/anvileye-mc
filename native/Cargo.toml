@@ -3,6 +3,7 @@ name = "scancore"
 version = "1.0.0"
 edition = "2021"
 description = "Núcleo nativo de RustScan para Paper y Folia"
+authors = ["Agustin", "Solpter Studio"]
 license = "MIT"
 
 [lib]
