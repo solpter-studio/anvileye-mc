@@ -548,11 +548,8 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
             write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
             return;
         }
-        if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
-            write_unauthorized(&mut stream, is_head);
-            return;
-        }
-
+        // El shell HTML estático (sin datos) se entrega en / para soportar recarga (F5) y modal de token;
+        // todas las rutas de datos /api/* y /metrics exigen autenticación estricta.
         if path == "/" || path == "/dashboard" {
             write_response_ext(
                 &mut stream,
@@ -562,6 +559,10 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
                 web::DASHBOARD_HTML,
                 is_head,
             );
+            return;
+        }
+        if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
+            write_unauthorized(&mut stream, is_head);
             return;
         }
         if path == "/api/overview" {

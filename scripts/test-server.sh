@@ -37,7 +37,6 @@ scan:
   block-budget-ms: 4
   block-y-min: -64
   block-y-max: 128
-  max-results: 20
 lag:
   entity-weight: 1.0
   tile-weight: 2.0

@@ -3,32 +3,33 @@ version: '1.0.0'
 main: com.agustin.rustscan.RustScanPlugin
 api-version: '1.21'
 folia-supported: true
-description: Escaneo online y offline (.mca/LZ4/playerdata), auditoria anti-ilegales, salud y panel web en Rust
+description: Rust-first offline Anvil (.mca/LZ4), playerdata, anti-illegals, chunk health & lag scanner for Paper and Folia
 authors: [Agustin, Solpter Studio]
+website: https://modrinth.com/organization/solpter-studio
 
 commands:
   rscan:
-    description: Escanea bloques, entidades, lag, items/shulkers, playerdata, auditoria, salud, panel web y metricas
+    description: Scan blocks, entities, lag, shulkers/items, playerdata, anti-illegals, chunk health & Web UI
     usage: /rscan <blocks|entities|lag|items|players|health|audit|offline|clusters|heatmap|history|diff|watch|metrics|web|status|cancel|export|reload>
     permission: rustscan.use
-    aliases: [rustscan, rs]
+    aliases: [rustscan]
 
 permissions:
   rustscan.use:
-    description: Acceso basico a RustScan
+    description: Basic access to RustScan commands and reports
     default: op
   rustscan.scan:
-    description: Ejecutar escaneos
+    description: Run online and offline scans
     default: op
   rustscan.export:
-    description: Exportar resultados
+    description: Export scan results to JSON or CSV
     default: op
   rustscan.cancel:
-    description: Cancelar escaneos
+    description: Cancel active scans
     default: op
   rustscan.alerts:
-    description: Recibir alertas automaticas de lag
+    description: Receive automatic lag watch alerts
     default: op
   rustscan.admin:
-    description: Recargar configuracion y administrar watch
+    description: Reload configuration and manage lag watch
     default: op

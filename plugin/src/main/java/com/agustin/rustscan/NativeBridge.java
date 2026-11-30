@@ -76,11 +76,39 @@ public final class NativeBridge {
                     if (!Files.isRegularFile(target)) throw moveErr;
                 }
             }
+            // Limpiar versiones antiguas de la librería nativa (ej. tras actualizar el plugin)
+            try (var stream = Files.list(dir)) {
+                stream.filter(p -> !p.equals(target))
+                        .filter(p -> {
+                            String fn = p.getFileName().toString();
+                            return fn.startsWith(baseName + "-") && fn.endsWith(ext);
+                        })
+                        .forEach(old -> {
+                            try { Files.deleteIfExists(old); } catch (IOException ignored) {}
+                        });
+            } catch (IOException ignored) {}
             loadedPath = target.toAbsolutePath().toString();
-            System.load(loadedPath);
+            try {
+                System.load(loadedPath);
+            } catch (UnsatisfiedLinkError ule) {
+                if (os.contains("linux") && isMuslLinux()) {
+                    throw new IllegalStateException(
+                            "Alpine/musl Linux no está soportado por la librería nativa RustScan (requiere glibc 2.34+, p. ej. Debian/Ubuntu).",
+                            ule);
+                }
+                throw ule;
+            }
             loaded = true;
         } catch (IOException e) {
             throw new IllegalStateException("No se pudo extraer la librería Rust", e);
+        }
+    }
+
+    private static boolean isMuslLinux() {
+        try (var stream = Files.list(Path.of("/lib"))) {
+            return stream.anyMatch(p -> p.getFileName().toString().startsWith("ld-musl-"));
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 

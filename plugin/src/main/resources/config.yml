@@ -1,55 +1,79 @@
+# ============================================================================
+# RustScan v1.0.0 — Configuration (Agustin & Solpter Studio)
+# ============================================================================
+
+# Radius limits for live (online) scans (in chunks)
 max-radius: 16
 default-radius: 4
 block-max-radius: 8
+
 scan:
   max-worlds: 4
   batch-chunks: 8
-  tile-fast-path: true
-  palette-prefilter: true
-  block-budget-ms: 4
+  tile-fast-path: true       # Fast path via Chunk#getTileEntities(false) for spawners, hoppers, chests, etc.
+  palette-prefilter: true    # Skip chunks whose section palettes do not contain the target block
+  block-budget-ms: 4         # Max main-thread milliseconds per tick for chunk inspection
   block-y-min: -64
   block-y-max: 128
+
+# Lag heuristic weights used by `/rscan lag`, `/rscan watch` and `/rscan health`
 lag:
   entity-weight: 1.0
   tile-weight: 2.0
   hopper-weight: 5.0
   spawner-weight: 3.0
   top-chunks: 10
+
 history:
   max-entries: 20
-  directory: history
+  directory: history         # Relative to plugins/RustScan/
+
+export:
+  directory: exports         # Relative to plugins/RustScan/
+
+# Periodic background lag monitor & webhook alerts (Paper; use offline lag on Folia)
 watch:
   enabled: false
   interval-seconds: 300
   radius: 6
-  worlds: []
+  worlds: []                 # Empty = all loaded worlds up to scan.max-worlds
   lag-threshold: 50.0
   delta-threshold: 15.0
   cooldown-seconds: 60
-  webhook-url: ""
+  webhook-url: ""            # http:// or https:// JSON webhook endpoint (e.g. Discord/Slack/relay)
+
+# Embedded Prometheus /metrics & Interactive Web Dashboard (powered by Rust)
 metrics:
   enabled: false
-  bind: "127.0.0.1"
+  # SECURITY: Keep 127.0.0.1 and use an SSH tunnel or TLS reverse proxy (Nginx/Caddy).
+  # Never expose 0.0.0.0 to the public internet without a strong auth-token and HTTPS.
+  bind: 127.0.0.1
   port: 9125
-  path: "/metrics"
+  path: /metrics
   web-enabled: true
-  auth-token: ""
-export:
-  directory: exports
+  auth-token: ""             # Recommended whenever metrics.enabled is true (Bearer or login prompt)
+
+# Parallel offline Anvil (.mca / .mcc / LZ4 / Zlib) & playerdata scanner
 offline:
-  threads: 4
-  max-radius: 512
+  threads: 4                 # Parallel Rust worker threads (1..32)
+  max-radius: 512            # Max numeric radius in chunks; use `all` to scan the entire world
+  # If true, flushes worlds & online playerdata before reading .mca/.dat (causes a brief save spike)
   save-before-scan: false
+
+# Chunk health auditor (`/rscan health`): corrupt chunks, book-ban/bloat & dormant lag
 health:
-  bloat-kb: 256
-  tile-bloat-kb: 64
+  bloat-kb: 256              # Total decompressed chunk NBT warning threshold (KiB)
+  tile-bloat-kb: 64          # Single tile entity (chest/shulker/lectern) book-ban threshold (KiB)
   entity-threshold: 50
   tile-threshold: 32
   hopper-threshold: 16
   score-threshold: 50.0
+
+# Anti-illegals auditor (`/rscan audit`)
 audit:
   flag-spawn-eggs: true
   max-potion-amplifier: 4
+  # Set to [] to disable banned-item checks
   banned-items:
     - minecraft:bedrock
     - minecraft:command_block
@@ -60,7 +84,7 @@ audit:
     - minecraft:structure_block
     - minecraft:structure_void
     - minecraft:jigsaw
-    - minecraft:debug_stick
     - minecraft:light
-    - minecraft:spawner
-    - minecraft:end_portal_frame
+    - minecraft:debug_stick
+    - minecraft:knowledge_book
+    - minecraft:reinforced_deepslate

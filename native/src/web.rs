@@ -347,29 +347,68 @@ tr:hover td{background:#182234}
   </section>
 </main>
 <div class="toast" id="toast"></div>
+<div id="authModal" style="display:none;position:fixed;inset:0;background:rgba(5,8,16,.86);z-index:50;align-items:center;justify-content:center">
+  <div style="background:#111827;border:1px solid #1f2937;border-radius:12px;padding:24px;width:min(420px,92vw)">
+    <h3 style="margin:0 0 8px;color:#fb923c">RustScan — Auth Token</h3>
+    <p class="muted" style="margin:0 0 14px;font-size:13px">Introduce el valor de <code>metrics.auth-token</code> de <code>config.yml</code> (se guarda solo en esta pestaña).</p>
+    <input id="tokInput" type="password" placeholder="auth-token" style="width:100%;margin-bottom:12px">
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button id="tokSave" class="primary">Acceder</button>
+    </div>
+  </div>
+</div>
 <script>
-// Extrae ?token= sin convertir '+' en espacio (compatible con tokens Base64) y lo retira de la URL.
+// Extrae ?token= sin convertir '+' en espacio (Base64), lo guarda en sessionStorage y limpia la URL.
 function readRawToken(){
   const m = location.search.match(/(?:^|[?&])token=([^&]*)/);
   if(!m) return '';
   try { return decodeURIComponent(m[1]); } catch { return m[1]; }
 }
-const tok = readRawToken();
-if(tok && history.replaceState){
-  const cleanUrl = location.pathname + location.hash;
-  try { history.replaceState(null, '', cleanUrl); } catch {}
+let tok = readRawToken();
+if(tok){
+  try { sessionStorage.setItem('rustscan_token', tok); } catch {}
+  if(history.replaceState){
+    try { history.replaceState(null, '', location.pathname + location.hash); } catch {}
+  }
+} else {
+  try { tok = sessionStorage.getItem('rustscan_token') || ''; } catch {}
 }
-const authHeaders = tok ? { 'Authorization': 'Bearer ' + tok } : {};
-const api = p => fetch(p, { headers: authHeaders, cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+const getAuthHeaders = () => tok ? { 'Authorization': 'Bearer ' + tok } : {};
+function showAuthModal(){ document.getElementById('authModal').style.display='flex'; document.getElementById('tokInput').focus(); }
+const api = p => fetch(p, { headers: getAuthHeaders(), cache: 'no-store' }).then(r => {
+  if (r.status === 401) { showAuthModal(); throw new Error('HTTP 401'); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+});
 const toInt = v => Math.trunc(Number(v) || 0);
+
+document.getElementById('tokSave').onclick = () => {
+  tok = document.getElementById('tokInput').value.trim();
+  try { if(tok) sessionStorage.setItem('rustscan_token', tok); else sessionStorage.removeItem('rustscan_token'); } catch {}
+  document.getElementById('authModal').style.display='none';
+  refreshOverview(); refreshHistory();
+};
+document.getElementById('tokInput').addEventListener('keydown', e => { if(e.key === 'Enter') document.getElementById('tokSave').click(); });
 
 let historyList = [], curScan = null, curWorld = '', autoOn = true, loadSeq = 0;
 let cam = { x: 0, z: 0, cell: 24 }, drag = null;
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),1800);}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function copyTp(x,y,z){
-  const c=`/tp ${toInt(x)} ${toInt(y)} ${toInt(z)}`;
+function dimKeyForWorld(w){
+  const s = String(w || '');
+  if(!s) return '';
+  if(s.includes(':')) return s;
+  if(s.endsWith('_nether')) return 'minecraft:the_nether';
+  if(s.endsWith('_the_end')) return 'minecraft:the_end';
+  return 'minecraft:overworld';
+}
+function copyTp(x,y,z,w){
+  const ix=toInt(x), iy=toInt(y), iz=toInt(z);
+  const dim = dimKeyForWorld(w);
+  const c = (dim && dim !== 'minecraft:overworld')
+    ? `/execute in ${dim} run tp @s ${ix} ${iy} ${iz}`
+    : `/tp ${ix} ${iy} ${iz}`;
   if(navigator.clipboard && navigator.clipboard.writeText){
     navigator.clipboard.writeText(c).then(()=>toast('Copiado: '+c)).catch(()=>toast('Comando: '+c));
   } else {
@@ -494,7 +533,7 @@ function chunkAt(ev){
 }
 cvEl.onmousedown=e=>{drag={x:e.clientX,y:e.clientY,cx:cam.x,cz:cam.z,moved:false};};
 window.onmouseup=e=>{
-  if(drag&&!drag.moved){const c=chunkAt(e);if(c)copyTp(c.chunkX*16+8,64,c.chunkZ*16+8);}
+  if(drag&&!drag.moved){const c=chunkAt(e);if(c)copyTp(c.chunkX*16+8,64,c.chunkZ*16+8,c.world);}
   drag=null;
 };
 cvEl.onmousemove=e=>{
@@ -525,7 +564,7 @@ function renderContainers(){
     return `<tr>
     <td>${esc(c.world)} [${toInt(c.chunkX)},${toInt(c.chunkZ)}] (${x}, ${y}, ${z})</td>
     <td><b>${esc(c.kind)}</b></td><td>${toInt(c.count)}</td><td>${toInt(c.nestedCount)}</td>
-    <td><button onclick="copyTp(${x},${y},${z})">Copiar /tp</button></td></tr>`;
+    <td><button onclick="copyTp(${x},${y},${z},${JSON.stringify(c.world||'')})">Copiar /tp</button></td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted">Sin contenedores en este escaneo.</td></tr>';
 }
 
@@ -542,7 +581,7 @@ function renderFindings(){
     <td><span class="sev ${sevCls}">${esc(x.severity)}</span></td>
     <td>${esc(x.category)}</td><td>${esc(x.world)} [${cx},${cz}]</td>
     <td>${Number(x.riskScore||0).toFixed(1)}</td><td>${esc(x.detail)}</td>
-    <td><button onclick="copyTp(${tx},${ty},${tz})">Copiar /tp</button></td></tr>`;
+    <td><button onclick="copyTp(${tx},${ty},${tz},${JSON.stringify(x.world||'')})">Copiar /tp</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">Sin hallazgos en este escaneo.</td></tr>';
 }
 
@@ -557,7 +596,7 @@ async function loadClusters(id, seq){
       <h4>#${i+1} ${esc(c.world)} [${toInt(c.minX)}..${toInt(c.maxX)}, ${toInt(c.minZ)}..${toInt(c.maxZ)}]</h4>
       <div>Valor total: <b>${Number(c.totalValue||0).toFixed(1)}</b> (${toInt(c.chunks)} chunks)</div>
       <div class="muted">Pico [${px},${pz}] · Ent ${toInt(c.entities)} · Tiles ${toInt(c.tiles)} · Hoppers ${toInt(c.hoppers)} · Spawners ${toInt(c.spawners)}</div>
-      <button style="margin-top:8px" onclick="copyTp(${px*16+8},64,${pz*16+8})">Copiar /tp pico</button></div>`;
+      <button style="margin-top:8px" onclick="copyTp(${px*16+8},64,${pz*16+8},${JSON.stringify(c.world||'')})">Copiar /tp pico</button></div>`;
     }).join('') || '<div class="muted">Sin clusters activos.</div>';
   }catch(e){
     if(seq == null || seq === loadSeq) document.getElementById('clusterMeta').textContent = 'Error cargando clusters: ' + e.message;
@@ -566,7 +605,7 @@ async function loadClusters(id, seq){
 
 async function downloadAuth(url, filename){
   try{
-    const res = await fetch(url, { headers: authHeaders, cache: 'no-store' });
+    const res = await fetch(url, { headers: getAuthHeaders(), cache: 'no-store' });
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const blob = await res.blob();
     const obj = URL.createObjectURL(blob);

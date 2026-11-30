@@ -22,33 +22,33 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             lib: libscancore.so
-            cross_aarch64: false
+            cross: false
           - platform: linux-aarch64
             os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             lib: libscancore.so
-            cross_aarch64: true
+            cross: true
           - platform: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             lib: scancore.dll
-            cross_aarch64: false
+            cross: false
           - platform: macos-aarch64
             os: macos-latest
             target: aarch64-apple-darwin
             lib: libscancore.dylib
-            cross_aarch64: false
+            cross: false
           - platform: macos-x86_64
-            os: macos-15-intel
+            os: macos-latest
             target: x86_64-apple-darwin
             lib: libscancore.dylib
-            cross_aarch64: false
+            cross: true
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install aarch64 cross-linker (glibc 2.35 baseline on ubuntu-22.04)
-        if: matrix.cross_aarch64
+        if: matrix.platform == 'linux-aarch64'
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Setup Rust
@@ -57,7 +57,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Run Rust tests
-        if: ${{ !matrix.cross_aarch64 }}
+        if: ${{ !matrix.cross }}
         working-directory: native
         run: cargo test --locked
 
@@ -89,6 +89,10 @@ jobs:
     name: Package multi-platform JAR
     needs: native
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -118,18 +122,18 @@ jobs:
         working-directory: plugin
         run: mvn -B clean package
 
-      - name: Verify JUnit + real JNI smoke tests on Java 25
+      - name: Setup Java 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
           cache: maven
 
-      - name: Run Maven tests on Java 25
+      - name: Run Maven tests + real JNI smoke tests (Java 25)
         working-directory: plugin
         run: mvn -B test
 
-      - name: Verify exact 5 native binary paths and generate SHA-256
+      - name: Verify exact 5 native binary paths and generate checksums.txt
         run: |
           JAR=$(ls plugin/target/RustScan-*.jar | head -1)
           JAR_NAME=$(basename "$JAR")
@@ -144,6 +148,23 @@ jobs:
             echo "$LIST" | grep -q "$expected" || { echo "Falta binario nativo: $expected"; exit 1; }
           done
           (cd plugin/target && sha256sum "$JAR_NAME" | tee "${JAR_NAME}.sha256")
+          {
+            (cd plugin/target && sha256sum "$JAR_NAME")
+            (cd plugin/src/main/resources && sha256sum \
+              native/linux-x86_64/libscancore.so \
+              native/linux-aarch64/libscancore.so \
+              native/windows-x86_64/scancore.dll \
+              native/macos-aarch64/libscancore.dylib \
+              native/macos-x86_64/libscancore.dylib)
+          } | tee plugin/target/checksums.txt
+
+      - name: Attest build provenance (SLSA)
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            plugin/target/RustScan-*.jar
+            plugin/target/checksums.txt
 
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
@@ -152,6 +173,7 @@ jobs:
           path: |
             plugin/target/RustScan-*.jar
             plugin/target/RustScan-*.jar.sha256
+            plugin/target/checksums.txt
           if-no-files-found: error
 
   release:
@@ -186,3 +208,4 @@ jobs:
           files: |
             release-files/RustScan-*.jar
             release-files/RustScan-*.jar.sha256
+            release-files/checksums.txt

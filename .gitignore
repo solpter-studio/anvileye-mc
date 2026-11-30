@@ -2,6 +2,7 @@ native/target/
 plugin/target/
 plugin/src/main/resources/native/
 server/
+release-media/
 .idea/
 *.iml
 .DS_Store

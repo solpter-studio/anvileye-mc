@@ -173,6 +173,9 @@ public final class ScanManager {
                             w.save();
                         } catch (Throwable ignored) {}
                     }
+                    try {
+                        Bukkit.savePlayers();
+                    } catch (Throwable ignored) {}
                 }
             }
             sender.sendMessage(startMessage);
