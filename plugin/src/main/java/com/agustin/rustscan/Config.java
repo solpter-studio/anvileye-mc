@@ -1,4 +1,4 @@
-package com.example.rustscan;
+package com.agustin.rustscan;
 
 import org.bukkit.plugin.java.JavaPlugin;
 

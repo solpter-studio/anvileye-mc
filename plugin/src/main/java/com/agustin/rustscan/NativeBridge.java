@@ -1,4 +1,4 @@
-package com.example.rustscan;
+package com.agustin.rustscan;
 
 import java.io.IOException;
 import java.io.InputStream;

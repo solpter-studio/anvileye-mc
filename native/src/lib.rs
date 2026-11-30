@@ -55,7 +55,7 @@ where
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_version(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_version(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -63,7 +63,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_version(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_init(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_init(
     mut env: JNIEnv,
     _class: JClass,
     data_dir: JString,
@@ -78,7 +78,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_init(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_configure(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_configure(
     mut env: JNIEnv,
     _class: JClass,
     config_tsv: JString,
@@ -91,7 +91,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_configure(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_shutdown(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_shutdown(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -104,7 +104,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_shutdown(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_beginScan(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_beginScan(
     mut env: JNIEnv,
     _class: JClass,
     scan_type: JString,
@@ -123,7 +123,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_beginScan(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_recordEmptyChunks(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_recordEmptyChunks(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -139,7 +139,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_recordEmptyChunks(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedBlockSection(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_feedBlockSection(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -249,7 +249,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedBlockSection(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedTiles(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_feedTiles(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -265,7 +265,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedTiles(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedStats(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_feedStats(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -281,7 +281,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_feedStats(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_finishScan(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_finishScan(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -317,7 +317,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_finishScan(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_exportScan(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_exportScan(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -332,7 +332,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_exportScan(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHistory(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_getHistory(
     mut env: JNIEnv,
     _class: JClass,
     limit: jint,
@@ -344,7 +344,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHistory(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHistoryIds(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_getHistoryIds(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -355,7 +355,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHistoryIds(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_diffScans(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_diffScans(
     mut env: JNIEnv,
     _class: JClass,
     id_a: JString,
@@ -370,7 +370,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_diffScans(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_getClusters(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_getClusters(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -383,7 +383,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_getClusters(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHeatmap(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_getHeatmap(
     mut env: JNIEnv,
     _class: JClass,
     scan_id: JString,
@@ -398,7 +398,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_getHeatmap(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_watchStatus(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_watchStatus(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -409,7 +409,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_watchStatus(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_watchSetEnabled(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_watchSetEnabled(
     mut env: JNIEnv,
     _class: JClass,
     enabled: jboolean,
@@ -422,7 +422,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_watchSetEnabled(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_metricsStatus(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_metricsStatus(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -433,7 +433,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_metricsStatus(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_updateServerMetrics(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_updateServerMetrics(
     _env: JNIEnv,
     _class: JClass,
     tps: jdouble,
@@ -449,7 +449,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_updateServerMetric
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_runOfflineScan(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_runOfflineScan(
     mut env: JNIEnv,
     _class: JClass,
     request_tsv: JString,
@@ -468,7 +468,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_runOfflineScan(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_offlineProgress(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_offlineProgress(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -478,7 +478,7 @@ pub extern "system" fn Java_com_example_rustscan_NativeBridge_offlineProgress(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_example_rustscan_NativeBridge_cancelOfflineScan(
+pub extern "system" fn Java_com_agustin_rustscan_NativeBridge_cancelOfflineScan(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {

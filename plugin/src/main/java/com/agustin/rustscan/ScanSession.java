@@ -1,4 +1,4 @@
-package com.example.rustscan;
+package com.agustin.rustscan;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.Chunk;
