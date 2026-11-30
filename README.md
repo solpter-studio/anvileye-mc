@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="RustScan — Solpter Studio" width="100%">
+</p>
+
 # RustScan
 
 Plugin de administración y auditoría para **Paper y Folia** con arquitectura
