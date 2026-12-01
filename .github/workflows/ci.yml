@@ -34,15 +34,15 @@ jobs:
             lib: scancore.dll
             cross: false
           - platform: macos-aarch64
-            os: macos-latest
+            os: macos-14
             target: aarch64-apple-darwin
             lib: libscancore.dylib
             cross: false
           - platform: macos-x86_64
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
             lib: libscancore.dylib
-            cross: true
+            cross: false
 
     steps:
       - name: Configure Git for SHA-256 repository
