@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-PLUGIN_JAR="$ROOT/plugin/target/RustScan-1.0.0.jar"
+PLUGIN_JAR="$ROOT/plugin/target/AnvilEye-1.0.0.jar"
 OW="execute in minecraft:overworld run"
 NETHER="execute in minecraft:the_nether run"
 WEBHOOK_PORT=18923
@@ -13,7 +13,7 @@ METRICS_OUT="$SERVER/metrics-scrape.txt"
 HEALTH_OUT="$SERVER/health-scrape.json"
 METRICS_AUTH=(-H "Authorization: Bearer integration-secret")
 
-mkdir -p "$SERVER/plugins/RustScan"
+mkdir -p "$SERVER/plugins/AnvilEye"
 
 if [[ ! -f "$SERVER/paper.jar" ]]; then
     echo "Descargando Paper 1.21.11 build 132..."
@@ -21,12 +21,13 @@ if [[ ! -f "$SERVER/paper.jar" ]]; then
         -o "$SERVER/paper.jar"
 fi
 
-rm -f "$SERVER/plugins"/RustScan-*.jar
-cp "$PLUGIN_JAR" "$SERVER/plugins/RustScan-1.0.0.jar"
-rm -rf "$SERVER/plugins/RustScan/exports" "$SERVER/plugins/RustScan/history" \
+rm -f "$SERVER/plugins"/AnvilEye-*.jar
+find "$SERVER/plugins" -maxdepth 1 -type f \( -name "AnvilEye-*.jar" -o -name "RustScan-*.jar" \) -delete
+cp "$PLUGIN_JAR" "$SERVER/plugins/AnvilEye-1.0.0.jar"
+rm -rf "$SERVER/plugins/AnvilEye/exports" "$SERVER/plugins/AnvilEye/history" \
        "$WEBHOOK_LOG" "$METRICS_OUT" "$HEALTH_OUT"
 
-cat > "$SERVER/plugins/RustScan/config.yml" <<EOF
+cat > "$SERVER/plugins/AnvilEye/config.yml" <<EOF
 max-radius: 16
 default-radius: 4
 block-max-radius: 8
@@ -132,7 +133,7 @@ view-distance=4
 simulation-distance=4
 max-players=5
 allow-nether=true
-motd=RustScan demo
+motd=AnvilEye demo
 EOF
 
 cd "$SERVER"
@@ -415,7 +416,7 @@ exec 3>&-
 echo
 echo "=== Resultado de la prueba ==="
 perl -pe 's/\e\[[0-9;]*m//g' console.out \
-    | grep -E "RustScan|Offline \(|Auditoría|Panel Web|NBT total:|Desglose:|shulker/bundle|OfflineSteve|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
+    | grep -E "AnvilEye|Offline \(|Auditoría|Panel Web|NBT total:|Desglose:|shulker/bundle|OfflineSteve|ALERTA|Webhook|Watch|Clusters|Heatmap|^\[[0-9:]+ INFO\]: Z|Leyenda:|Historial|Diff |Entidades \(|Tile entities \(|Optimización:|Exportado:|Escaneo cancelado|Métricas" \
     | tail -n 150 || true
 
 echo
@@ -438,7 +439,7 @@ fail() {
 
 CLEAN="$(perl -pe 's/\e\[[0-9;]*m//g' console.out)"
 
-grep -q "Núcleo RustScan versión 1.0.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 1.0.0"
+grep -q "Núcleo AnvilEye versión 1.0.0" <<<"$CLEAN" || fail "el núcleo nativo no reportó su versión 1.0.0"
 grep -q "worker asíncrono" <<<"$CLEAN" || fail "el escaneo no arrancó en el worker asíncrono"
 grep -q "palette+secciones" <<<"$CLEAN" || fail "no se activó la ruta snapshot async con palette+secciones"
 grep -q "ruta snapshot async (secciones)" <<<"$CLEAN" || fail "no se probó la ruta snapshot async para bloque con propiedades (oak_stairs)"
@@ -454,11 +455,11 @@ grep -q "5 × minecraft:spawner,minecraft:hopper en 25 chunks" <<<"$CLEAN" || fa
 grep -q "en 2 mundos" <<<"$CLEAN" || fail "no se anunció el escaneo multi-mundo"
 grep -q "en 3 mundos" <<<"$CLEAN" || fail "no se anunció --all-worlds"
 grep -q "8 × minecraft:diamond_block en 50 chunks" <<<"$CLEAN" || fail "no se contó el diamante del Nether"
-grep -Rqs '"worlds":\["world","world_nether"\]' "$SERVER/plugins/RustScan/exports" \
+grep -Rqs '"worlds":\["world","world_nether"\]' "$SERVER/plugins/AnvilEye/exports" \
     || fail "el JSON multi-mundo no contiene la lista de mundos"
-grep -Rqs '"world":"world_nether"' "$SERVER/plugins/RustScan/exports" \
+grep -Rqs '"world":"world_nether"' "$SERVER/plugins/AnvilEye/exports" \
     || fail "el JSON multi-mundo no etiqueta los chunks del Nether"
-grep -Rqs '^world_nether,' "$SERVER/plugins/RustScan/exports" \
+grep -Rqs '^world_nether,' "$SERVER/plugins/AnvilEye/exports" \
     || fail "el CSV multi-mundo no etiqueta los chunks del Nether"
 grep -q "Top: ZOMBIE 20, COW 5" <<<"$CLEAN" || fail "entities 2 no reportó Top: ZOMBIE 20, COW 5"
 grep -q "20 zombie" <<<"$CLEAN" || fail "el filtro --type zombie no contó 20"
@@ -478,10 +479,10 @@ grep -q "Diff " <<<"$CLEAN" || fail "no se ejecutó el diff en Rust"
 grep -q "ZOMBIE +5" <<<"$CLEAN" || fail "el diff no detectó +5 ZOMBIE"
 grep -q "HOPPER +1" <<<"$CLEAN" || fail "el diff no detectó +1 HOPPER"
 grep -q "Métricas Prometheus: ACTIVAS" <<<"$CLEAN" || fail "/rscan metrics no reportó servidor activo"
-grep -Eq "^rustscan_server_tps [0-9]+\.[0-9]+$" "$METRICS_OUT" || fail "/metrics no expuso rustscan_server_tps numérico"
-grep -q "rustscan_watch_runs_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 rondas watch"
-grep -q "rustscan_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 alertas watch"
-grep -q 'rustscan_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
+grep -Eq "^anvileye_server_tps [0-9]+\.[0-9]+$" "$METRICS_OUT" || fail "/metrics no expuso anvileye_server_tps numérico"
+grep -q "anvileye_watch_runs_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 rondas watch"
+grep -q "anvileye_watch_alerts_total 2" "$METRICS_OUT" || fail "/metrics no registró 2 alertas watch"
+grep -q 'anvileye_watch_max_chunk_score{world="world"} 30.00' "$METRICS_OUT" \
     || fail "/metrics no registró max_chunk_score=30.00 para world"
 grep -q '"status":"ok"' "$HEALTH_OUT" || fail "/health no devolvió status ok"
 grep -q '"version":"1.0.0"' "$HEALTH_OUT" || fail "/health no reportó versión 1.0.0"
@@ -530,7 +531,7 @@ grep -q "Desglose: prohibidos 1 · encantamientos 1 · stacks 1 · pociones 0" <
 grep -q "Panel Web interactivo: http://127.0.0.1:${METRICS_PORT}/" <<<"$CLEAN" \
     || fail "/rscan web no mostró la URL del Panel Web interactivo"
 
-grep -q "<title>RustScan — Dashboard</title>" "$WEB_HTML" || fail "GET / no devolvió el HTML del Panel Web"
+grep -q "<title>AnvilEye — Dashboard</title>" "$WEB_HTML" || fail "GET / no devolvió el HTML del Panel Web"
 grep -q "severity,category,world,chunkX,chunkZ,x,y,z,nbtBytes,riskScore,detail" "$WEB_CSV" \
     || fail "GET /api/scan/latest.csv no devolvió CSV de hallazgos para audit"
 python3 - "$WEB_OV" "$WEB_HIST" "$WEB_SCAN" "$WEB_CLUST" <<'PY' || fail "API JSON del Panel Web inválida"
@@ -547,14 +548,14 @@ print(f"Panel Web API validado: {len(hist)} scans en historial, último={scan['s
 PY
 grep -q "Escaneando blocks:" <<<"$CLEAN" || fail "status no mostró progreso del escaneo"
 grep -q "Escaneo cancelado" <<<"$CLEAN" || fail "no se canceló el escaneo grande"
-test -f "$SERVER/plugins/RustScan/history/index.tsv" || fail "el historial no se persistió en disco"
+test -f "$SERVER/plugins/AnvilEye/history/index.tsv" || fail "el historial no se persistió en disco"
 
 # Verificar contenido de index.tsv y que el escaneo cancelado NO entró en historial
 CANCELLED_ID="$(grep -E "Escaneo [0-9a-f]{8} en worker asíncrono \(1 mundo\(s\), 289 chunks\)" <<<"$CLEAN" | tail -n 1 | sed -E 's/.*Escaneo ([0-9a-f]{8}) .*/\1/')"
 [[ -n "$CANCELLED_ID" ]] || fail "no se identificó el ID del escaneo cancelado"
-! grep -qx "$CANCELLED_ID" "$SERVER/plugins/RustScan/history/index.tsv" \
+! grep -qx "$CANCELLED_ID" "$SERVER/plugins/AnvilEye/history/index.tsv" \
     || fail "el escaneo cancelado $CANCELLED_ID apareció en history/index.tsv"
-HIST_COUNT="$(wc -l < "$SERVER/plugins/RustScan/history/index.tsv")"
+HIST_COUNT="$(wc -l < "$SERVER/plugins/AnvilEye/history/index.tsv")"
 [[ "$HIST_COUNT" -ge 10 ]] || fail "se esperaban >= 10 entradas en history/index.tsv, hay $HIST_COUNT"
 
 # Validación HTTP negativa contra el servidor Prometheus en Rust
@@ -574,7 +575,7 @@ grep -q "Escaneo no encontrado: id_inexistente" <<<"$CLEAN" || fail "no se recha
 grep -q "Formato inválido. Usa json o csv." <<<"$CLEAN" || fail "no se rechazó export xml"
 
 # Validación estructural de TODOS los .json y .csv exportados (incluye --export de spawners)
-python3 - "$SERVER/plugins/RustScan/exports" <<'PY' || fail "uno o más archivos exportados son inválidos"
+python3 - "$SERVER/plugins/AnvilEye/exports" <<'PY' || fail "uno o más archivos exportados son inválidos"
 import csv, glob, json, os, sys
 
 export_dir = sys.argv[1]

@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -33,7 +33,7 @@ public final class ScanManager {
 
     private static final boolean FOLIA = detectFolia();
 
-    private final RustScanPlugin plugin;
+    private final AnvilEyePlugin plugin;
     private final ExecutorService worker;
     private final ExecutorService offlineWorker;
     private final HttpClient tlsClient;
@@ -88,18 +88,18 @@ public final class ScanManager {
         return bt::cancel;
     }
 
-    public ScanManager(RustScanPlugin plugin) {
+    public ScanManager(AnvilEyePlugin plugin) {
         this.plugin = plugin;
         this.config = new Config(plugin);
         this.watchEnabled = config.watchEnabled;
         this.nativeApi = NativeBridge.DEFAULT;
         this.worker = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "RustScan-Worker");
+            Thread t = new Thread(r, "AnvilEye-Worker");
             t.setDaemon(true);
             return t;
         });
         this.offlineWorker = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "RustScan-Offline");
+            Thread t = new Thread(r, "AnvilEye-Offline");
             t.setDaemon(true);
             return t;
         });
@@ -116,7 +116,7 @@ public final class ScanManager {
         }
     }
 
-    ScanManager(RustScanPlugin plugin, Config config, ExecutorService worker, NativeBridge.Backend nativeApi) {
+    ScanManager(AnvilEyePlugin plugin, Config config, ExecutorService worker, NativeBridge.Backend nativeApi) {
         this.plugin = plugin;
         this.config = config;
         this.watchEnabled = config.watchEnabled;
@@ -166,7 +166,7 @@ public final class ScanManager {
         try {
             if (worldsToSave != null && !worldsToSave.isEmpty()) {
                 if (FOLIA) {
-                    sender.sendMessage("§e[RustScan] Nota: --save se omite en Folia; leyendo archivos .mca actuales en disco.");
+                    sender.sendMessage("§e[AnvilEye] Nota: --save se omite en Folia; leyendo archivos .mca actuales en disco.");
                 } else {
                     for (World w : worldsToSave) {
                         try {
@@ -198,7 +198,7 @@ public final class ScanManager {
             synchronized (scanLock) {
                 offlineActive = false;
             }
-            sender.sendMessage("§c[RustScan] No se pudo iniciar el escaneo offline: " + t.getMessage());
+            sender.sendMessage("§c[AnvilEye] No se pudo iniciar el escaneo offline: " + t.getMessage());
             return true;
         }
     }
@@ -249,16 +249,16 @@ public final class ScanManager {
             off = offlineActive;
         }
         if (current != null) {
-            sender.sendMessage("§b[RustScan] §f" + current.progressText());
+            sender.sendMessage("§b[AnvilEye] §f" + current.progressText());
         } else if (off) {
             String progress = nativeApi.offlineProgress();
             if (progress == null || progress.isBlank() || progress.startsWith("ERR")) {
-                sender.sendMessage("§b[RustScan] §fEscaneando regiones offline (.mca)...");
+                sender.sendMessage("§b[AnvilEye] §fEscaneando regiones offline (.mca)...");
             } else {
-                sender.sendMessage("§b[RustScan] §f" + progress);
+                sender.sendMessage("§b[AnvilEye] §f" + progress);
             }
         } else {
-            sender.sendMessage("§b[RustScan] §7No hay ningún escaneo activo.");
+            sender.sendMessage("§b[AnvilEye] §7No hay ningún escaneo activo.");
         }
     }
 
@@ -271,15 +271,15 @@ public final class ScanManager {
         }
         if (current != null) {
             current.cancel();
-            sender.sendMessage("§e[RustScan] Cancelando el escaneo...");
+            sender.sendMessage("§e[AnvilEye] Cancelando el escaneo...");
             return;
         }
         if (off) {
             nativeApi.cancelOfflineScan();
-            sender.sendMessage("§e[RustScan] Cancelando el escaneo offline...");
+            sender.sendMessage("§e[AnvilEye] Cancelando el escaneo offline...");
             return;
         }
-        sender.sendMessage("§7[RustScan] No hay ningún escaneo que cancelar.");
+        sender.sendMessage("§7[AnvilEye] No hay ningún escaneo que cancelar.");
     }
 
     public void runNative(CommandSender sender, Supplier<String> call) {
@@ -358,7 +358,7 @@ public final class ScanManager {
     public void triggerWatch(CommandSender initiator, boolean manual) {
         if (FOLIA) {
             if (manual && initiator != null) {
-                initiator.sendMessage("§e[RustScan] Watch en vivo no está soportado en Folia; usa §f/rscan offline lag§e.");
+                initiator.sendMessage("§e[AnvilEye] Watch en vivo no está soportado en Folia; usa §f/rscan offline lag§e.");
             }
             return;
         }
@@ -379,7 +379,7 @@ public final class ScanManager {
         }
         if (worlds.isEmpty()) {
             if (manual && initiator != null) {
-                initiator.sendMessage("§c[RustScan] Watch: no hay mundos disponibles.");
+                initiator.sendMessage("§c[AnvilEye] Watch: no hay mundos disponibles.");
             }
             return;
         }
@@ -390,12 +390,12 @@ public final class ScanManager {
                 false, worker, true, manual, nativeApi, Material::createBlockData);
         if (!start(session)) {
             if (manual && initiator != null) {
-                initiator.sendMessage("§c[RustScan] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");
+                initiator.sendMessage("§c[AnvilEye] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");
             }
             return;
         }
         if (manual && initiator != null) {
-            initiator.sendMessage("§b[RustScan] §7Ejecutando comprobación watch ("
+            initiator.sendMessage("§b[AnvilEye] §7Ejecutando comprobación watch ("
                     + worlds.size() + " mundo(s), radio " + config.watchRadius + ")...");
         }
     }
@@ -459,7 +459,7 @@ public final class ScanManager {
     }
 
     static void renderNativeOutput(
-            RustScanPlugin plugin,
+            AnvilEyePlugin plugin,
             CommandSender sender,
             String output,
             BiConsumer<String, String> httpsWebhookHandler) {
@@ -468,7 +468,7 @@ public final class ScanManager {
             if (line.isEmpty() || line.equals("OK")) continue;
             String[] p = line.split("\t", -1);
             switch (p[0]) {
-                case "ERR" -> sender.sendMessage("§c[RustScan] " + (p.length > 2 ? p[2] : line));
+                case "ERR" -> sender.sendMessage("§c[AnvilEye] " + (p.length > 2 ? p[2] : line));
                 case "LINE" -> { if (p.length >= 2) sender.sendMessage(p[1]); }
                 case "INFO" -> { if (p.length >= 2) plugin.getLogger().info(p[1]); }
                 case "WARN" -> { if (p.length >= 2) plugin.getLogger().warning(p[1]); }
@@ -498,7 +498,7 @@ public final class ScanManager {
                         String colored = "§c" + p[4];
                         Integer cx = parseIntSafe(p[2]), cz = parseIntSafe(p[3]);
                         for (Player pl : Bukkit.getOnlinePlayers()) {
-                            if (!pl.hasPermission("rustscan.alerts")) continue;
+                            if (!pl.hasPermission("anvileye.alerts")) continue;
                             if (!p[1].isEmpty() && cx != null && cz != null) {
                                 sendClickableChunk(pl, colored, p[1], cx, cz);
                             } else {
@@ -524,7 +524,7 @@ public final class ScanManager {
                 String[] parts = msg.split("\t", 3);
                 if (parts.length >= 3) msg = parts[2].trim();
             }
-            sender.sendMessage("§c[RustScan] Error en heatmap: §f" + msg);
+            sender.sendMessage("§c[AnvilEye] Error en heatmap: §f" + msg);
             return;
         }
         String[] header = null;
@@ -543,7 +543,7 @@ public final class ScanManager {
         Integer minXObj = parseIntSafe(header[2]);
         if (minXObj == null) return;
         int minX = minXObj;
-        sender.sendMessage("§b[RustScan] §fHeatmap §e" + worldName
+        sender.sendMessage("§b[AnvilEye] §fHeatmap §e" + worldName
                 + " §7(id " + header[9] + ", " + header[10]
                 + ", X " + header[2] + ".." + header[3] + ", Z " + header[4] + ".." + header[5]
                 + ", máx " + header[6] + " en [" + header[7] + "," + header[8] + "])");
@@ -653,7 +653,7 @@ public final class ScanManager {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "RustScan/1.0.0")
+                    .header("User-Agent", "AnvilEye/1.0.0")
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             tlsClient.sendAsync(req, HttpResponse.BodyHandlers.discarding())

@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.bukkit.Chunk;
 import org.bukkit.ChunkSnapshot;
@@ -29,14 +29,14 @@ import static org.mockito.Mockito.*;
 
 class ScanSessionTest {
 
-    private RustScanPlugin plugin;
+    private AnvilEyePlugin plugin;
     private Config config;
     private ExecutorService syncWorker;
     private NativeBridge.Backend nativeApi;
 
     @BeforeEach
     void setup() {
-        plugin = mock(RustScanPlugin.class);
+        plugin = mock(AnvilEyePlugin.class);
         when(plugin.getConfig()).thenReturn(new YamlConfiguration());
         when(plugin.getLogger()).thenReturn(mock(Logger.class));
         Server server = mock(Server.class);
@@ -104,7 +104,7 @@ class ScanSessionTest {
         assertEquals(0, session.targetCount());
 
         session.start();
-        verify(sender).sendMessage("§c[RustScan] No hay mundos con un rango Y válido.");
+        verify(sender).sendMessage("§c[AnvilEye] No hay mundos con un rango Y válido.");
         verifyNoInteractions(nativeApi);
         syncWorker.shutdownNow();
     }
@@ -334,7 +334,7 @@ class ScanSessionTest {
         s1.start();
         driveToCompletion(s1);
         s1.finish();
-        verify(sender1).sendMessage("§c[RustScan] Error: §fNúcleo Rust: ERR\t1\tfallo nativo simulado");
+        verify(sender1).sendMessage("§c[AnvilEye] Error: §fNúcleo Rust: ERR\t1\tfallo nativo simulado");
 
         // 2. Excepción lanzada en el worker
         CommandSender sender2 = mock(CommandSender.class);
@@ -346,7 +346,7 @@ class ScanSessionTest {
         s2.start();
         driveToCompletion(s2);
         s2.finish();
-        verify(sender2).sendMessage("§c[RustScan] Error: §fIllegalStateException: crash worker");
+        verify(sender2).sendMessage("§c[AnvilEye] Error: §fIllegalStateException: crash worker");
         syncWorker.shutdownNow();
     }
 }

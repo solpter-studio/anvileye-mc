@@ -140,9 +140,9 @@ fn watch_https_and_http_error_webhook_handling() {
         ..Default::default()
     };
 
-    cfg.watch_webhook_url = "https://hooks.example.test/rustscan".into();
+    cfg.watch_webhook_url = "https://hooks.example.test/anvileye".into();
     let out_https = watch.evaluate(&hot, &cfg, &metrics, true);
-    assert!(out_https.contains("HTTPS_WEBHOOK\thttps://hooks.example.test/rustscan\t{"));
+    assert!(out_https.contains("HTTPS_WEBHOOK\thttps://hooks.example.test/anvileye\t{"));
 
     cfg.watch_webhook_url = "ftp://invalid/hook".into();
     let out_bad_scheme = watch.evaluate(&hot, &cfg, &metrics, true);
@@ -301,7 +301,7 @@ fn watch_empty_chunks_manual_vs_auto_output() {
     let manual = watch.evaluate(&empty, &cfg, &metrics, true);
     assert_eq!(
         manual,
-        "OK\nLINE\t§a[RustScan] Watch OK §7(sin actividad, id emptyw01)\n"
+        "OK\nLINE\t§a[AnvilEye] Watch OK §7(sin actividad, id emptyw01)\n"
     );
 
     let auto = watch.evaluate(&empty, &cfg, &metrics, false);

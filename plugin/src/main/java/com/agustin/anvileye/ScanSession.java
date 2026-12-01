@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.Chunk;
@@ -44,7 +44,7 @@ public final class ScanSession {
             "REPEATING_COMMAND_BLOCK", "STRUCTURE_BLOCK", "JIGSAW",
             "DECORATED_POT");
 
-    private final RustScanPlugin plugin;
+    private final AnvilEyePlugin plugin;
     private final Config config;
     private final CommandSender sender;
     private final List<Target> targets;
@@ -85,7 +85,7 @@ public final class ScanSession {
     private int pendingCount = 0;
 
     public ScanSession(
-            RustScanPlugin plugin,
+            AnvilEyePlugin plugin,
             Config config,
             CommandSender sender,
             List<World> worlds,
@@ -107,7 +107,7 @@ public final class ScanSession {
     }
 
     ScanSession(
-            RustScanPlugin plugin,
+            AnvilEyePlugin plugin,
             Config config,
             CommandSender sender,
             List<World> worlds,
@@ -226,7 +226,7 @@ public final class ScanSession {
     public void start() {
         if (error != null) {
             if (!isWatch) {
-                sender.sendMessage("§c[RustScan] " + error);
+                sender.sendMessage("§c[AnvilEye] " + error);
                 errorReported = true;
             }
             return;
@@ -239,7 +239,7 @@ public final class ScanSession {
             error = "No se pudo iniciar sesión nativa: " + startedId;
             done = true;
             if (!isWatch) {
-                sender.sendMessage("§c[RustScan] " + error);
+                sender.sendMessage("§c[AnvilEye] " + error);
                 errorReported = true;
             }
             return;
@@ -262,7 +262,7 @@ public final class ScanSession {
                 : targets.size() + " mundos (" + String.join(", ",
                         targets.stream().map(t -> t.world.getName()).toList()) + ")";
 
-        sender.sendMessage("§b[RustScan] §fEscaneando §e" + label + " §fen §e" + worldLabel
+        sender.sendMessage("§b[AnvilEye] §fEscaneando §e" + label + " §fen §e" + worldLabel
                 + " §7(" + totalChunks + " chunks, radio " + radius + ")");
 
         if (mode == Mode.BLOCKS) {
@@ -581,7 +581,7 @@ public final class ScanSession {
         int pct = totalChunks == 0 ? 100 : (int) Math.min(100, processed * 100L / totalChunks);
         if (sender instanceof Player player) {
             player.sendActionBar(Component.text(
-                    "RustScan " + processed + "/" + totalChunks + " chunks (" + pct + "%)"));
+                    "AnvilEye " + processed + "/" + totalChunks + " chunks (" + pct + "%)"));
         }
     }
 
@@ -594,7 +594,7 @@ public final class ScanSession {
 
         if (error != null) {
             if (!errorReported && !isWatch) {
-                sender.sendMessage("§c[RustScan] Error: §f" + error);
+                sender.sendMessage("§c[AnvilEye] Error: §f" + error);
             }
             // Limpia la sesión activa en Rust si llegó a iniciarse para evitar fugas en active_scans
             if (id != null && !id.isEmpty() && !id.startsWith("ERR")) {

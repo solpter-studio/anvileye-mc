@@ -1,11 +1,11 @@
 let tok = '';
-try { tok = sessionStorage.getItem('rustscan_token') || ''; } catch {}
+try { tok = sessionStorage.getItem('anvileye_token') || ''; } catch {}
 const getAuthHeaders = () => tok ? { 'Authorization': 'Bearer ' + tok } : {};
 function showAuthModal(){ document.getElementById('authModal').style.display='flex'; document.getElementById('tokInput').focus(); }
 const api = p => fetch(p, { headers: getAuthHeaders(), cache: 'no-store' }).then(r => {
   if (r.status === 401) {
     tok = '';
-    try { sessionStorage.removeItem('rustscan_token'); } catch {}
+    try { sessionStorage.removeItem('anvileye_token'); } catch {}
     showAuthModal();
     throw new Error('HTTP 401');
   }
@@ -16,7 +16,7 @@ const toInt = v => Math.trunc(Number(v) || 0);
 
 document.getElementById('tokSave').onclick = () => {
   tok = document.getElementById('tokInput').value.trim();
-  try { if(tok) sessionStorage.setItem('rustscan_token', tok); else sessionStorage.removeItem('rustscan_token'); } catch {}
+  try { if(tok) sessionStorage.setItem('anvileye_token', tok); else sessionStorage.removeItem('anvileye_token'); } catch {}
   document.getElementById('authModal').style.display='none';
   refreshOverview(); refreshHistory();
 };

@@ -60,16 +60,16 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
         resp_metrics.starts_with("HTTP/1.1 200 OK\r\n"),
         "{resp_metrics}"
     );
-    assert!(resp_metrics.contains("rustscan_server_tps 19.25"));
-    assert!(resp_metrics.contains("rustscan_server_mspt 11.50"));
-    assert!(resp_metrics.contains("rustscan_scans_total{type=\"blocks\"} 1"));
-    assert!(resp_metrics.contains("rustscan_last_scan_duration_ms{type=\"blocks\"} 88"));
-    assert!(resp_metrics.contains("rustscan_last_scan_chunks{type=\"blocks\"} 25"));
-    assert!(resp_metrics.contains("rustscan_watch_runs_total 1"));
-    assert!(resp_metrics.contains("rustscan_watch_alerts_total 1"));
-    assert!(resp_metrics.contains("rustscan_watch_max_chunk_score{world=\"world\"} 42.50"));
-    assert!(resp_metrics.contains("rustscan_watch_total_entities{world=\"world\"} 30"));
-    assert!(resp_metrics.contains("rustscan_watch_total_tiles{world=\"world\"} 6"));
+    assert!(resp_metrics.contains("anvileye_server_tps 19.25"));
+    assert!(resp_metrics.contains("anvileye_server_mspt 11.50"));
+    assert!(resp_metrics.contains("anvileye_scans_total{type=\"blocks\"} 1"));
+    assert!(resp_metrics.contains("anvileye_last_scan_duration_ms{type=\"blocks\"} 88"));
+    assert!(resp_metrics.contains("anvileye_last_scan_chunks{type=\"blocks\"} 25"));
+    assert!(resp_metrics.contains("anvileye_watch_runs_total 1"));
+    assert!(resp_metrics.contains("anvileye_watch_alerts_total 1"));
+    assert!(resp_metrics.contains("anvileye_watch_max_chunk_score{world=\"world\"} 42.50"));
+    assert!(resp_metrics.contains("anvileye_watch_total_entities{world=\"world\"} 30"));
+    assert!(resp_metrics.contains("anvileye_watch_total_tiles{world=\"world\"} 6"));
 
     let resp_qs = send_raw_http(
         port,
@@ -115,8 +115,8 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
         port,
         "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
-    assert!(resp_nan.contains("rustscan_server_tps 20.00"));
-    assert!(resp_nan.contains("rustscan_server_mspt 0.00"));
+    assert!(resp_nan.contains("anvileye_server_tps 20.00"));
+    assert!(resp_nan.contains("anvileye_server_mspt 0.00"));
 
     runtime.stop();
     assert!(runtime.format_status().contains("desactivadas"));
@@ -166,7 +166,7 @@ fn metrics_concurrent_scrapes_and_updates() {
                 assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{resp}");
                 let (_, body) = resp.split_once("\r\n\r\n").expect("cuerpo HTTP");
                 if path == "/metrics" {
-                    assert!(body.contains("rustscan_server_tps "), "{body}");
+                    assert!(body.contains("anvileye_server_tps "), "{body}");
                     assert!(!body.contains("NaN"), "{body}");
                 } else {
                     assert_valid_json_structure(body);
@@ -240,7 +240,7 @@ fn webhook_real_http_post_204_500_headers_body_and_closed_port() {
     assert!(payload.contains("\"chunkX\":2,\"chunkZ\":-3"));
 
     let (port_204, handle_204) = spawn_one_shot_http_server("204 No Content");
-    let url_204 = format!("http://127.0.0.1:{port_204}/alerts/rustscan?v=1");
+    let url_204 = format!("http://127.0.0.1:{port_204}/alerts/anvileye?v=1");
     let code_204 = webhook::send_http_post(&url_204, &payload).unwrap();
     assert_eq!(code_204, 204);
 
@@ -251,11 +251,11 @@ fn webhook_real_http_post_204_500_headers_body_and_closed_port() {
     let mut header_lines = headers_part.lines();
     assert_eq!(
         header_lines.next().unwrap(),
-        "POST /alerts/rustscan?v=1 HTTP/1.1"
+        "POST /alerts/anvileye?v=1 HTTP/1.1"
     );
     assert!(headers_part.contains("Content-Type: application/json\r\n"));
     assert!(headers_part.contains(&format!(
-        "User-Agent: RustScan/{}\r\n",
+        "User-Agent: AnvilEye/{}\r\n",
         env!("CARGO_PKG_VERSION")
     )));
     assert_eq!(body_part, payload);
@@ -336,7 +336,7 @@ fn metrics_configure_idempotent_same_config_and_status_toggle() {
         "GET /custom HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"));
-    assert!(resp.contains("rustscan_server_tps 18.50"));
+    assert!(resp.contains("anvileye_server_tps 18.50"));
     rt.stop();
 }
 
@@ -358,10 +358,10 @@ fn metrics_record_watch_multi_world_and_replaces_gauges_across_rounds() {
     rt.record_watch(&round1, true);
 
     let prom1 = metrics::render_prometheus(&rt.data);
-    assert!(prom1.contains("rustscan_watch_max_chunk_score{world=\"world\"} 40.00"));
-    assert!(prom1.contains("rustscan_watch_total_entities{world=\"world\"} 30"));
-    assert!(prom1.contains("rustscan_watch_total_tiles{world=\"world\"} 7"));
-    assert!(prom1.contains("rustscan_watch_max_chunk_score{world=\"world_nether\"} 12.50"));
+    assert!(prom1.contains("anvileye_watch_max_chunk_score{world=\"world\"} 40.00"));
+    assert!(prom1.contains("anvileye_watch_total_entities{world=\"world\"} 30"));
+    assert!(prom1.contains("anvileye_watch_total_tiles{world=\"world\"} 7"));
+    assert!(prom1.contains("anvileye_watch_max_chunk_score{world=\"world_nether\"} 12.50"));
 
     // Ronda 2 reemplaza valores de world y world_nether (bajan/suben) y añade world_the_end en 0
     let round2 = ScanRecord {
@@ -377,12 +377,12 @@ fn metrics_record_watch_multi_world_and_replaces_gauges_across_rounds() {
     rt.record_watch(&round2, false);
 
     let prom2 = metrics::render_prometheus(&rt.data);
-    assert!(prom2.contains("rustscan_watch_runs_total 2"));
-    assert!(prom2.contains("rustscan_watch_alerts_total 1"));
-    assert!(prom2.contains("rustscan_watch_max_chunk_score{world=\"world\"} 9.00"));
-    assert!(prom2.contains("rustscan_watch_total_entities{world=\"world\"} 4"));
-    assert!(prom2.contains("rustscan_watch_max_chunk_score{world=\"world_nether\"} 55.00"));
-    assert!(prom2.contains("rustscan_watch_max_chunk_score{world=\"world_the_end\"} 0.00"));
+    assert!(prom2.contains("anvileye_watch_runs_total 2"));
+    assert!(prom2.contains("anvileye_watch_alerts_total 1"));
+    assert!(prom2.contains("anvileye_watch_max_chunk_score{world=\"world\"} 9.00"));
+    assert!(prom2.contains("anvileye_watch_total_entities{world=\"world\"} 4"));
+    assert!(prom2.contains("anvileye_watch_max_chunk_score{world=\"world_nether\"} 55.00"));
+    assert!(prom2.contains("anvileye_watch_max_chunk_score{world=\"world_the_end\"} 0.00"));
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn metrics_watch_evicts_disappeared_world_gauges() {
     };
     rt.record_watch(&r2, false);
     let prom = metrics::render_prometheus(&rt.data);
-    assert!(prom.contains("rustscan_watch_max_chunk_score{world=\"world\"} 12.00"));
+    assert!(prom.contains("anvileye_watch_max_chunk_score{world=\"world\"} 12.00"));
     assert!(!prom.contains("temp_event"), "mundo desaparecido no debe quedarse congelado:\n{prom}");
 }
 
@@ -464,11 +464,11 @@ fn metrics_render_prometheus_escapes_quotes_backslashes_and_newlines_in_labels()
 
     let out = metrics::render_prometheus(&rt.data);
     assert!(
-        out.contains(r#"rustscan_scans_total{type="lag\"\\type\nx"} 1"#),
+        out.contains(r#"anvileye_scans_total{type="lag\"\\type\nx"} 1"#),
         "{out}"
     );
     assert!(
-        out.contains(r#"rustscan_watch_max_chunk_score{world="w\"o\\r\nld"} 5.00"#),
+        out.contains(r#"anvileye_watch_max_chunk_score{world="w\"o\\r\nld"} 5.00"#),
         "{out}"
     );
 }
@@ -525,7 +525,7 @@ fn web_dashboard_api_endpoints_csv_clusters_diff_and_bearer_token_auth() {
     // 2) Con ?token= -> 200 OK en HTML dashboard
     let html = send_raw_http(port, "GET /?token=secret123 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     assert!(html.starts_with("HTTP/1.1 200 OK"), "{html}");
-    assert!(html.contains("<title>RustScan — Dashboard</title>"), "{html}");
+    assert!(html.contains("<title>AnvilEye — Dashboard</title>"), "{html}");
 
     // 3) Con Authorization: Bearer -> /api/overview, /api/history, /api/scan/latest, .csv, /api/clusters/latest, /api/diff
     let auth = "Authorization: Bearer secret123\r\nConnection: close\r\n\r\n";

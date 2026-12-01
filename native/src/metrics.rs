@@ -148,7 +148,7 @@ impl MetricsRuntime {
         let path = cfg.metrics_path.clone();
 
         let handle = thread::Builder::new()
-            .name("RustScan-Metrics".to_string())
+            .name("AnvilEye-Metrics".to_string())
             .spawn(move || serve_loop(listener, stop_clone, data_clone, path))
             .ok();
 
@@ -167,7 +167,7 @@ impl MetricsRuntime {
                 self.bound_endpoint
             ))
         } else {
-            Some("WARN\tNo se pudo iniciar hilo RustScan-Metrics".to_string())
+            Some("WARN\tNo se pudo iniciar hilo AnvilEye-Metrics".to_string())
         }
     }
 
@@ -272,14 +272,14 @@ impl MetricsRuntime {
 
     pub fn format_status(&self) -> String {
         if self.handle.is_none() {
-            return "OK\nLINE\t§b[RustScan] §fMétricas Prometheus: §7desactivadas (activa metrics.enabled en config.yml)\n"
+            return "OK\nLINE\t§b[AnvilEye] §fMétricas Prometheus: §7desactivadas (activa metrics.enabled en config.yml)\n"
                 .to_string();
         }
         let d = lock_data(&self.data);
         let total_scans: u64 = d.scans_by_type.values().sum();
         let mut out = String::from("OK\n");
         out.push_str(&format!(
-            "LINE\t§b[RustScan] §fMétricas Prometheus: §aACTIVAS §7en §f{} §7(motor Rust)\n",
+            "LINE\t§b[AnvilEye] §fMétricas Prometheus: §aACTIVAS §7en §f{} §7(motor Rust)\n",
             self.bound_endpoint
         ));
         if d.web_enabled {
@@ -351,7 +351,7 @@ fn serve_loop(
                 let data_c = Arc::clone(&data);
                 let path_c = metrics_path.clone();
                 let _ = thread::Builder::new()
-                    .name("RustScan-Http".to_string())
+                    .name("AnvilEye-Http".to_string())
                     .spawn(move || {
                         let _guard = guard;
                         handle_connection(stream, &data_c, &path_c);
@@ -1035,58 +1035,58 @@ pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
     let (tps, mspt) = live_or_data_tps_mspt(&d);
     let mut sb = String::with_capacity(1024);
 
-    sb.push_str("# HELP rustscan_server_tps Paper server 1-minute TPS.\n");
-    sb.push_str("# TYPE rustscan_server_tps gauge\n");
-    sb.push_str(&format!("rustscan_server_tps {:.2}\n", tps));
+    sb.push_str("# HELP anvileye_server_tps Paper server 1-minute TPS.\n");
+    sb.push_str("# TYPE anvileye_server_tps gauge\n");
+    sb.push_str(&format!("anvileye_server_tps {:.2}\n", tps));
 
-    sb.push_str("# HELP rustscan_server_mspt Paper average tick time in milliseconds.\n");
-    sb.push_str("# TYPE rustscan_server_mspt gauge\n");
-    sb.push_str(&format!("rustscan_server_mspt {:.2}\n", mspt));
+    sb.push_str("# HELP anvileye_server_mspt Paper average tick time in milliseconds.\n");
+    sb.push_str("# TYPE anvileye_server_mspt gauge\n");
+    sb.push_str(&format!("anvileye_server_mspt {:.2}\n", mspt));
 
-    sb.push_str("# HELP rustscan_scans_total Completed RustScan operations by type.\n");
-    sb.push_str("# TYPE rustscan_scans_total counter\n");
+    sb.push_str("# HELP anvileye_scans_total Completed AnvilEye operations by type.\n");
+    sb.push_str("# TYPE anvileye_scans_total counter\n");
     for (k, v) in &d.scans_by_type {
         sb.push_str(&format!(
-            "rustscan_scans_total{{type=\"{}\"}} {}\n",
+            "anvileye_scans_total{{type=\"{}\"}} {}\n",
             prom_label(k),
             v
         ));
     }
 
-    sb.push_str("# HELP rustscan_last_scan_duration_ms Duration of the last scan by type.\n");
-    sb.push_str("# TYPE rustscan_last_scan_duration_ms gauge\n");
+    sb.push_str("# HELP anvileye_last_scan_duration_ms Duration of the last scan by type.\n");
+    sb.push_str("# TYPE anvileye_last_scan_duration_ms gauge\n");
     for (k, v) in &d.last_duration_ms {
         sb.push_str(&format!(
-            "rustscan_last_scan_duration_ms{{type=\"{}\"}} {}\n",
+            "anvileye_last_scan_duration_ms{{type=\"{}\"}} {}\n",
             prom_label(k),
             v
         ));
     }
 
-    sb.push_str("# HELP rustscan_last_scan_chunks Chunks scanned in the last scan by type.\n");
-    sb.push_str("# TYPE rustscan_last_scan_chunks gauge\n");
+    sb.push_str("# HELP anvileye_last_scan_chunks Chunks scanned in the last scan by type.\n");
+    sb.push_str("# TYPE anvileye_last_scan_chunks gauge\n");
     for (k, v) in &d.last_chunks {
         sb.push_str(&format!(
-            "rustscan_last_scan_chunks{{type=\"{}\"}} {}\n",
+            "anvileye_last_scan_chunks{{type=\"{}\"}} {}\n",
             prom_label(k),
             v
         ));
     }
 
-    sb.push_str("# HELP rustscan_watch_runs_total Total watch monitor runs.\n");
-    sb.push_str("# TYPE rustscan_watch_runs_total counter\n");
-    sb.push_str(&format!("rustscan_watch_runs_total {}\n", d.watch_runs));
+    sb.push_str("# HELP anvileye_watch_runs_total Total watch monitor runs.\n");
+    sb.push_str("# TYPE anvileye_watch_runs_total counter\n");
+    sb.push_str(&format!("anvileye_watch_runs_total {}\n", d.watch_runs));
 
-    sb.push_str("# HELP rustscan_watch_alerts_total Total watch monitor alerts fired.\n");
-    sb.push_str("# TYPE rustscan_watch_alerts_total counter\n");
-    sb.push_str(&format!("rustscan_watch_alerts_total {}\n", d.watch_alerts));
+    sb.push_str("# HELP anvileye_watch_alerts_total Total watch monitor alerts fired.\n");
+    sb.push_str("# TYPE anvileye_watch_alerts_total counter\n");
+    sb.push_str(&format!("anvileye_watch_alerts_total {}\n", d.watch_alerts));
 
     if !d.watch_max_score.is_empty() {
-        sb.push_str("# HELP rustscan_watch_max_chunk_score Highest chunk lag score observed by watch per world.\n");
-        sb.push_str("# TYPE rustscan_watch_max_chunk_score gauge\n");
+        sb.push_str("# HELP anvileye_watch_max_chunk_score Highest chunk lag score observed by watch per world.\n");
+        sb.push_str("# TYPE anvileye_watch_max_chunk_score gauge\n");
         for (k, v) in &d.watch_max_score {
             sb.push_str(&format!(
-                "rustscan_watch_max_chunk_score{{world=\"{}\"}} {:.2}\n",
+                "anvileye_watch_max_chunk_score{{world=\"{}\"}} {:.2}\n",
                 prom_label(k),
                 finite_or_zero(*v)
             ));
@@ -1094,11 +1094,11 @@ pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
     }
 
     if !d.watch_entities.is_empty() {
-        sb.push_str("# HELP rustscan_watch_total_entities Total entities observed by watch per world.\n");
-        sb.push_str("# TYPE rustscan_watch_total_entities gauge\n");
+        sb.push_str("# HELP anvileye_watch_total_entities Total entities observed by watch per world.\n");
+        sb.push_str("# TYPE anvileye_watch_total_entities gauge\n");
         for (k, v) in &d.watch_entities {
             sb.push_str(&format!(
-                "rustscan_watch_total_entities{{world=\"{}\"}} {}\n",
+                "anvileye_watch_total_entities{{world=\"{}\"}} {}\n",
                 prom_label(k),
                 v
             ));
@@ -1106,11 +1106,11 @@ pub fn render_prometheus(data: &Arc<Mutex<MetricsData>>) -> String {
     }
 
     if !d.watch_tiles.is_empty() {
-        sb.push_str("# HELP rustscan_watch_total_tiles Total tile entities observed by watch per world.\n");
-        sb.push_str("# TYPE rustscan_watch_total_tiles gauge\n");
+        sb.push_str("# HELP anvileye_watch_total_tiles Total tile entities observed by watch per world.\n");
+        sb.push_str("# TYPE anvileye_watch_total_tiles gauge\n");
         for (k, v) in &d.watch_tiles {
             sb.push_str(&format!(
-                "rustscan_watch_total_tiles{{world=\"{}\"}} {}\n",
+                "anvileye_watch_total_tiles{{world=\"{}\"}} {}\n",
                 prom_label(k),
                 v
             ));

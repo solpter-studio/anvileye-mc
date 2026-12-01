@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RustScan — Solpter Studio" width="100%">
+  <img src="assets/banner.png" alt="AnvilEye — Solpter Studio" width="100%">
 </p>
 
 <p align="center">
   <b>English</b> | <a href="README.es.md">Español</a>
 </p>
 
-# RustScan
+# AnvilEye
 
 **Offline Anvil (`.mca`), `playerdata`, Anti-Illegals, Chunk Health & Lag Scanner for Paper and Folia — powered by a native Rust engine (~81% Rust / ~19% Java).**
 
-> **v1.0.0** · **Universal JAR** tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`).  
+> **v1.0.0** · **Release JAR** (built by private CI) tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`). Local development builds are **Linux x86_64 only**; the universal 5-platform JAR is produced by the private CI.  
 > Built by **Agustin & [Solpter Studio](https://modrinth.com/organization/solpter-studio)** · MIT License · **167 automated tests** (132 Rust + 35 Java including real JNI smoke tests and 45 web/HTTP attack tests).
 
 ---
@@ -26,7 +26,7 @@
 
 ## 60-Second Quick Start
 
-1. Drop `RustScan-1.0.0.jar` into your server's `plugins/` folder and restart.
+1. Drop `AnvilEye-1.0.0.jar` into your server's `plugins/` folder and restart.
 2. Run your first offline audits — **zero main-thread lag**, even on unloaded chunks:
 
 ```text
@@ -68,7 +68,7 @@
 - `/rscan clusters [id]` — 4-connected BFS spatial hotspot clustering.
 - `/rscan heatmap [id] [--world <w>]` — 2D clickable heatmap in-game (ASCII in console).
 - `/rscan history [n]` & `/rscan diff [idA] [idB]` — compare two scans over time.
-- `/rscan export [json|csv]` — write reports to `plugins/RustScan/exports/` (with CSV formula injection protection).
+- `/rscan export [json|csv]` — write reports to `plugins/AnvilEye/exports/` (with CSV formula injection protection).
 - `/rscan watch <status|on|off|now>` — periodic lag monitor with threshold/spike alerts & HTTP/HTTPS webhooks.
 - `/rscan web` / `/rscan metrics` — embedded **Interactive Web Dashboard** + **Prometheus `/metrics`** + `/health`.
 - `/rscan status`, `/rscan cancel`, `/rscan reload`.
@@ -77,7 +77,7 @@
 
 ## Embedded Web Dashboard & Prometheus (`/metrics`)
 
-Enable `metrics.enabled: true` and set a strong `metrics.auth-token` in `plugins/RustScan/config.yml`.  
+Enable `metrics.enabled: true` and set a strong `metrics.auth-token` in `plugins/AnvilEye/config.yml`.  
 By default the HTTP server binds to **`127.0.0.1:9125`** (loopback only). Access it safely via SSH tunnel:
 
 ```bash
@@ -90,7 +90,7 @@ ssh -L 9125:127.0.0.1:9125 user@your-minecraft-server
 Or behind a TLS reverse proxy (Caddy example):
 
 ```caddyfile
-rustscan.example.com {
+anvileye.example.com {
     reverse_proxy 127.0.0.1:9125
 }
 ```
@@ -99,16 +99,13 @@ rustscan.example.com {
 
 ## Security & Transparency (Native Binaries)
 
-Because RustScan embeds compiled Rust libraries (`libscancore.so`, `scancore.dll`, `libscancore.dylib`) inside the universal JAR, transparency is a first-class priority:
+Because AnvilEye embeds compiled Rust libraries (`libscancore.so`, `scancore.dll`, `libscancore.dylib`) inside the universal JAR, transparency is a first-class priority:
 
-- **100% Open Source & Pure Rust:** zero `unsafe` blocks in RustScan, zero external C/OpenSSL libraries (only `jni`, `flate2` with pure-Rust `rust_backend`, and `lz4_flex`). See `THIRD_PARTY_LICENSES.md`.
+- **Pure Rust core:** zero `unsafe` blocks in AnvilEye, zero external C/OpenSSL libraries (only `jni`, `flate2` with pure-Rust `rust_backend`, and `lz4_flex`). See `THIRD_PARTY_LICENSES.md`.
 - **Security policy:** see [SECURITY.md](SECURITY.md) for the threat model, supported versions and private vulnerability reporting.
-- **Reproducible CI & SLSA Provenance:** `.github/workflows/ci.yml` compiles all 5 targets from source with `cargo --locked`, verifies Linux `glibc <= 2.35`, attaches `checksums.txt` (SHA-256 for the JAR and every native binary), and publishes **GitHub Artifact Attestations** (`actions/attest-build-provenance`).
+- **Binary checksums & private source:** every release ships `checksums.txt` with the SHA-256 of the JAR and of each native binary. The source code is **not publicly distributed**; binaries are built from a locked, reproducible toolchain in a private CI. Linux builds are verified against `glibc <= 2.35`.
 - **Zero Telemetry & Safe Defaults:** `metrics.enabled: false` and `watch.enabled: false` by default; no outbound network connections unless you explicitly configure `watch.webhook-url`.
-- **Build Locally in One Command:**
-  ```bash
-  ./scripts/build.sh
-  ```
+- **No local build instructions are published** while the source remains private.
 
 ---
 
@@ -116,25 +113,25 @@ Because RustScan embeds compiled Rust libraries (`libscancore.so`, `scancore.dll
 
 | Permission | Default | Description |
 |---|---|---|
-| `rustscan.use` | `op` | Base command, status, history, diff, clusters, heatmap, metrics/web |
-| `rustscan.scan` | `op` | Run online & offline scans (`blocks`, `entities`, `lag`, `items`, `players`, `health`, `audit`) |
-| `rustscan.export` | `op` | Export results to JSON / CSV |
-| `rustscan.cancel` | `op` | Cancel active scans |
-| `rustscan.alerts` | `op` | Receive clickable lag watch alerts in-game |
-| `rustscan.admin` | `op` | Manage `watch` and `/rscan reload` |
+| `anvileye.use` | `op` | Base command, status, history, diff, clusters, heatmap, metrics/web |
+| `anvileye.scan` | `op` | Run online & offline scans (`blocks`, `entities`, `lag`, `items`, `players`, `health`, `audit`) |
+| `anvileye.export` | `op` | Export results to JSON / CSV |
+| `anvileye.cancel` | `op` | Cancel active scans |
+| `anvileye.alerts` | `op` | Receive clickable lag watch alerts in-game |
+| `anvileye.admin` | `op` | Manage `watch` and `/rscan reload` |
 
 ---
 
 ## Architecture & System Requirements
 
 ```text
-plugin/src/main/java/com/agustin/rustscan/   (6 thin Paper/Folia adapters ~19%)
+plugin/src/main/java/com/agustin/anvileye/   (6 thin Paper/Folia adapters ~19%)
 native/src/                                  (13 pure-Rust core modules ~81%)
   anvil.rs, nbt.rs, scanner.rs, analysis.rs, state.rs,
   history.rs, exporter.rs, watch.rs, webhook.rs, metrics.rs, web.rs, model.rs, lib.rs
 ```
 
-- **Platforms bundled in universal JAR:** `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64`, `macos-x86_64`.
+- **Platforms bundled in the release JAR:** `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64`, `macos-x86_64` (built by private CI; a local `./scripts/build.sh` only produces `linux-x86_64`).
 - **Linux requirement:** `glibc 2.35+` (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl containers are not supported).
 - **Authors:** Agustin & **Solpter Studio** (Modrinth).
 - **License:** MIT (`LICENSE`). Third-party crate licenses in `THIRD_PARTY_LICENSES.md`.

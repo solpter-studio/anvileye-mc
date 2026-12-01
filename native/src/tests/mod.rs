@@ -29,7 +29,7 @@ impl TempDir {
     pub(super) fn new(prefix: &str) -> Self {
         let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "rustscan-{prefix}-{}-{}-{}",
+            "anvileye-{prefix}-{}-{}-{}",
             std::process::id(),
             now_millis(),
             id

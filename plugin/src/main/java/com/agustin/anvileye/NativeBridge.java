@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,7 +9,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 
-/** Puente JNI con el motor principal de RustScan escrito en Rust. */
+/** Puente JNI con el motor principal de AnvilEye escrito en Rust. */
 public final class NativeBridge {
 
     private static boolean loaded = false;
@@ -19,7 +19,7 @@ public final class NativeBridge {
     }
 
     public static synchronized void load() {
-        load(Path.of("plugins", "RustScan", "native"));
+        load(Path.of("plugins", "AnvilEye", "native"));
     }
 
     public static synchronized void load(Path nativeDir) {
@@ -62,7 +62,7 @@ public final class NativeBridge {
             }
             byte[] libBytes = in.readAllBytes();
             String hash8 = shortSha256(libBytes);
-            Path dir = nativeDir != null ? nativeDir : Path.of("plugins", "RustScan", "native");
+            Path dir = nativeDir != null ? nativeDir : Path.of("plugins", "AnvilEye", "native");
             Files.createDirectories(dir);
             // Nombre versionado por hash evita AccessDeniedException en Windows cuando la DLL está cargada.
             Path target = dir.resolve(baseName + "-" + hash8 + ext);
@@ -93,7 +93,7 @@ public final class NativeBridge {
             } catch (UnsatisfiedLinkError ule) {
                 if (os.contains("linux") && isMuslLinux()) {
                     throw new IllegalStateException(
-                            "Alpine/musl Linux no está soportado por la librería nativa RustScan (requiere glibc 2.34+, p. ej. Debian/Ubuntu).",
+                            "Alpine/musl Linux no está soportado por la librería nativa AnvilEye (requiere glibc 2.34+, p. ej. Debian/Ubuntu).",
                             ule);
                 }
                 throw ule;

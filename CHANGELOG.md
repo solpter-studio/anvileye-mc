@@ -1,6 +1,6 @@
 # Changelog
 
-Todos los cambios notables de **RustScan** se documentan en este archivo.
+Todos los cambios notables de **AnvilEye** se documentan en este archivo.
 
 ## [1.0.0] - 2026-11-29
 

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RustScan — Solpter Studio" width="100%">
+  <img src="assets/banner.png" alt="AnvilEye — Solpter Studio" width="100%">
 </p>
 
-# RustScan
+# AnvilEye
 
 Plugin de administración y auditoría para **Paper y Folia** con arquitectura
 **Rust-first** (**80 % Rust / 20 % Java**): prácticamente todo el motor corre en
@@ -13,9 +13,9 @@ de chunks, historial, diff, clusters BFS, heatmap 2D, watch, webhooks,
 Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamente
 como adaptador fino de Bukkit/Paper/Folia.
 
-> Estado: **v1.0.0**, **JAR universal** probado en **Paper 1.21.11 (Java 21)**,
+> Estado: **v1.0.0**, **JAR de release** (generado por CI privado) probado en **Paper 1.21.11 (Java 21)**,
 > **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**167 tests
-> automatizados**: 132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP + integración real en las 4 versiones).
+> automatizados**: 132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP + integración real en las 4 versiones). El build local de desarrollo es **solo Linux x86_64**; el JAR universal de 5 plataformas lo produce el CI privado.
 
 ## Compatibilidad verificada (`1.21.11` en adelante)
 
@@ -67,7 +67,7 @@ Un único JAR compilado en bytecode Java 21 (`api-version: '1.21'`, `folia-suppo
 
 ```
 Paper / Folia (capa fina en Java — 6 archivos, ~20 % SLOC, folia-supported: true)
-  RustScanPlugin  -> ciclo de vida onEnable/onDisable
+  AnvilEyePlugin  -> ciclo de vida onEnable/onDisable
   ScanCommand     -> parseo de comandos (online y offline) y tab-completion
   Config          -> lectura de config.yml -> TSV a Rust
   ScanSession     -> lectura en vivo de Bukkit (palette, ChunkSnapshot, entities, tileEntities(false))
@@ -91,18 +91,12 @@ libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + f
   native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 132 tests unitarios)
 ```
 
-## Compilar y probar
+## Compilación
 
-Requisitos: Rust, JDK 21+ y Maven.
+El código fuente es privado. Las builds de release (JAR universal de 5 plataformas)
+se generan en CI privado; un build local con `./scripts/build.sh` produce únicamente
+`linux-x86_64`. No se publican instrucciones de compilación para usuarios finales.
 
-```bash
-./scripts/build.sh
-./scripts/test-server.sh
-```
-
-- `./scripts/build.sh` ejecuta **132 tests unitarios de Rust**, compila
-  la librería nativa en release, ejecuta **35 tests Java (JUnit 5 + Mockito +
-  smoke test JNI real)** (**167 tests en total**) y empaqueta `plugin/target/RustScan-1.0.0.jar`.
 - `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21 y valida todos los
   comandos online/offline, shulker real 1.21, `playerdata/*.dat` + `usercache.json`,
   auditoría anti-ilegales, salud de chunks, webhooks HTTP, Prometheus `/metrics`,
@@ -160,7 +154,7 @@ audit:
 externas), verifica que los 5 binarios estén embebidos y ensambla el JAR
 universal con su archivo `.sha256`.
 
-- **Linux:** requiere glibc 2.34+ (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl no está soportado).
+- **Linux:** requiere glibc 2.35+ (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl no está soportado).
 - **Autores:** Agustin & **Solpter Studio** (Modrinth).
 - **Licencia:** MIT (`LICENSE`). Ver `THIRD_PARTY_LICENSES.md` para las licencias permisivas de los crates Rust enlazados estáticamente.
 

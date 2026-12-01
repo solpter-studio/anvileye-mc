@@ -286,7 +286,7 @@ fn history_format_lines_empty_and_multiple_entries() {
     let mut store = HistoryStore::default();
     assert_eq!(
         store.format_history_lines(5),
-        "OK\nLINE\t§7[RustScan] El historial está vacío.\n"
+        "OK\nLINE\t§7[AnvilEye] El historial está vacío.\n"
     );
 
     store.record(
@@ -322,7 +322,7 @@ fn history_format_lines_empty_and_multiple_entries() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 4);
     assert_eq!(lines[0], "OK");
-    assert_eq!(lines[1], "LINE\t§b[RustScan] §fHistorial reciente §7(2):");
+    assert_eq!(lines[1], "LINE\t§b[AnvilEye] §fHistorial reciente §7(2):");
     assert_eq!(
         lines[2],
         "LINE\t§eh0000002 §7[lag] §flag §7· world, world_nether · total §f30 §7(50 chunks, 19 ms)"

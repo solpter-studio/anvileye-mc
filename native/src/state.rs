@@ -134,7 +134,7 @@ impl EngineState {
                 out.push_str(&format!("INFO\t{}\n", clean_tsv(&msg)));
             }
         }
-        out.push_str("LINE\t§a[RustScan] Configuración recargada.\n");
+        out.push_str("LINE\t§a[AnvilEye] Configuración recargada.\n");
         out
     }
 
@@ -456,7 +456,7 @@ impl EngineState {
         let mut out = String::from("OK\n");
         if cancelled {
             out.push_str(&format!(
-                "LINE\t§e[RustScan] Escaneo cancelado §7({}/{} chunks, {} ms)\n",
+                "LINE\t§e[AnvilEye] Escaneo cancelado §7({}/{} chunks, {} ms)\n",
                 record.chunks_scanned, active.total_chunks, duration_ms
             ));
         } else {
@@ -514,7 +514,7 @@ impl EngineState {
         let mut out = String::from("OK\n");
         if outcome.cancelled {
             out.push_str(&format!(
-                "LINE\t§e[RustScan] Escaneo offline cancelado §7({}/{} regiones, {} chunks, {} ms)\n",
+                "LINE\t§e[AnvilEye] Escaneo offline cancelado §7({}/{} regiones, {} chunks, {} ms)\n",
                 outcome.regions_done, outcome.regions_total, record.chunks_scanned, record.duration_ms
             ));
             return out;
@@ -600,7 +600,7 @@ impl EngineState {
                 format!("{} chunks", r.chunks_scanned)
             };
             out.push_str(&format!(
-                "LINE\t§b[RustScan] §7No se encontraron ítems §f{}{}§7 en {} ({} ms, id {}).\n",
+                "LINE\t§b[AnvilEye] §7No se encontraron ítems §f{}{}§7 en {} ({} ms, id {}).\n",
                 r.target_label, min_note, scope, r.duration_ms, r.scan_id
             ));
             return;
@@ -617,7 +617,7 @@ impl EngineState {
             format!("{} chunks", r.chunks_scanned)
         };
         out.push_str(&format!(
-            "LINE\t§a[RustScan] §f{} × §e{} §fen §f{} {} §7({}, {} ms, id {})\n",
+            "LINE\t§a[AnvilEye] §f{} × §e{} §fen §f{} {} §7({}, {} ms, id {})\n",
             r.total,
             r.target_label,
             r.containers.len(),
@@ -674,11 +674,11 @@ impl EngineState {
         let fallback = AuditSummary::default();
         let s = summary_opt.unwrap_or(&fallback);
         let badge = if s.critical_count > 0 {
-            "§c[RustScan]"
+            "§c[AnvilEye]"
         } else if s.warn_count > 0 {
-            "§e[RustScan]"
+            "§e[AnvilEye]"
         } else {
-            "§a[RustScan]"
+            "§a[AnvilEye]"
         };
         let hall_word = if r.findings.len() == 1 {
             "hallazgo ilegal"
@@ -759,11 +759,11 @@ impl EngineState {
         let s = summary_opt.unwrap_or(&fallback);
 
         let badge = if s.critical_count > 0 {
-            "§c[RustScan]"
+            "§c[AnvilEye]"
         } else if s.warn_count > 0 {
-            "§e[RustScan]"
+            "§e[AnvilEye]"
         } else {
-            "§a[RustScan]"
+            "§a[AnvilEye]"
         };
         let hall_word = if r.findings.len() == 1 {
             "hallazgo"
@@ -850,7 +850,7 @@ impl EngineState {
         let safe_target = clean_tsv(&r.target_label);
         if r.total == 0 {
             out.push_str(&format!(
-                "LINE\t§b[RustScan] §7No se encontraron §f{}§7 en {} chunks ({} ms, id {}).\n",
+                "LINE\t§b[AnvilEye] §7No se encontraron §f{}§7 en {} chunks ({} ms, id {}).\n",
                 safe_target, r.chunks_scanned, r.duration_ms, r.scan_id
             ));
             append_opt_note(r, out);
@@ -858,7 +858,7 @@ impl EngineState {
         }
 
         out.push_str(&format!(
-            "LINE\t§a[RustScan] §f{} × §e{} §fen {} chunks §7({} ms, id {})\n",
+            "LINE\t§a[AnvilEye] §f{} × §e{} §fen {} chunks §7({} ms, id {})\n",
             r.total, safe_target, r.chunks_scanned, r.duration_ms, r.scan_id
         ));
         append_opt_note(r, out);
@@ -935,7 +935,7 @@ impl EngineState {
         });
 
         out.push_str(&format!(
-            "LINE\t§a[RustScan] §fTop chunks por lag §7({} chunks, {} ms, id {})\n",
+            "LINE\t§a[AnvilEye] §fTop chunks por lag §7({} chunks, {} ms, id {})\n",
             r.chunks_scanned, r.duration_ms, r.scan_id
         ));
 
@@ -984,7 +984,7 @@ impl EngineState {
         let dir = self.export_dir();
         let path = exporter::export_record(rec, format, &dir)?;
         let rel = self.relative_display(&path);
-        Ok(format!("OK\nLINE\t§a[RustScan] Exportado: §f{rel}\n"))
+        Ok(format!("OK\nLINE\t§a[AnvilEye] Exportado: §f{rel}\n"))
     }
 
     pub fn diff_scans(&self, id_a: &str, id_b: &str) -> Result<String, String> {
@@ -1082,10 +1082,10 @@ impl EngineState {
                     _ => None,
                 })
                 .collect();
-            let prefix = if comps.len() >= 2 && comps[comps.len() - 1] == "RustScan" {
+            let prefix = if comps.len() >= 2 && comps[comps.len() - 1] == "AnvilEye" {
                 format!("{}/{}", comps[comps.len() - 2], comps[comps.len() - 1])
             } else {
-                "plugins/RustScan".to_string()
+                "plugins/AnvilEye".to_string()
             };
             format!("{}/{}", prefix, clean_tsv(&rel.to_string_lossy()))
         } else {
@@ -1116,7 +1116,7 @@ fn format_entities_summary(
     };
 
     out.push_str(&format!(
-        "LINE\t§a[RustScan] §f{} {} §7· §f{} tile entities §7· {} chunks §7({} ms, id {})\n",
+        "LINE\t§a[AnvilEye] §f{} {} §7· §f{} tile entities §7· {} chunks §7({} ms, id {})\n",
         total_entities, label, total_tiles, r.chunks_scanned, r.duration_ms, r.scan_id
     ));
 

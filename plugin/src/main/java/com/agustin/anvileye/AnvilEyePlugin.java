@@ -1,9 +1,9 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
-public final class RustScanPlugin extends JavaPlugin {
+public final class AnvilEyePlugin extends JavaPlugin {
 
     private ScanManager scanManager;
 
@@ -20,7 +20,7 @@ public final class RustScanPlugin extends JavaPlugin {
         }
 
         getLogger().info("Librería nativa: " + NativeBridge.loadedPath());
-        getLogger().info("Núcleo RustScan versión " + NativeBridge.version());
+        getLogger().info("Núcleo AnvilEye versión " + NativeBridge.version());
 
         this.scanManager = new ScanManager(this);
 
@@ -33,7 +33,7 @@ public final class RustScanPlugin extends JavaPlugin {
             getLogger().severe("No se encontró el comando rscan en plugin.yml");
         }
 
-        getLogger().info("RustScan habilitado.");
+        getLogger().info("AnvilEye habilitado.");
     }
 
     @Override
@@ -41,7 +41,7 @@ public final class RustScanPlugin extends JavaPlugin {
         if (scanManager != null) {
             scanManager.shutdown();
         }
-        getLogger().info("RustScan deshabilitado.");
+        getLogger().info("AnvilEye deshabilitado.");
     }
 
     public ScanManager scans() {

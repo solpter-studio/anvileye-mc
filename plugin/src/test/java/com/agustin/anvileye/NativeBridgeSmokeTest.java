@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

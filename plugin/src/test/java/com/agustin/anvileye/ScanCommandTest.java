@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -17,14 +17,14 @@ import static org.mockito.Mockito.*;
 
 class ScanCommandTest {
 
-    private RustScanPlugin plugin;
+    private AnvilEyePlugin plugin;
     private ScanManager manager;
     private ScanCommand command;
     private Command bukkitCmd;
 
     @BeforeEach
     void setup() {
-        plugin = mock(RustScanPlugin.class);
+        plugin = mock(AnvilEyePlugin.class);
         manager = mock(ScanManager.class);
         when(plugin.scans()).thenReturn(manager);
         YamlConfiguration yaml = new YamlConfiguration();
@@ -43,17 +43,17 @@ class ScanCommandTest {
     @Test
     void enforcesPermissionsForEverySubcommand() {
         CommandSender noUse = mock(CommandSender.class);
-        when(noUse.hasPermission("rustscan.use")).thenReturn(false);
+        when(noUse.hasPermission("anvileye.use")).thenReturn(false);
         command.onCommand(noUse, bukkitCmd, "rscan", new String[]{"status"});
-        verify(noUse).sendMessage("§cNo tienes permiso para usar RustScan.");
+        verify(noUse).sendMessage("§cNo tienes permiso para usar AnvilEye.");
         verifyNoInteractions(manager);
 
         CommandSender basicOnly = mock(CommandSender.class);
-        when(basicOnly.hasPermission("rustscan.use")).thenReturn(true);
-        when(basicOnly.hasPermission("rustscan.scan")).thenReturn(false);
-        when(basicOnly.hasPermission("rustscan.cancel")).thenReturn(false);
-        when(basicOnly.hasPermission("rustscan.export")).thenReturn(false);
-        when(basicOnly.hasPermission("rustscan.admin")).thenReturn(false);
+        when(basicOnly.hasPermission("anvileye.use")).thenReturn(true);
+        when(basicOnly.hasPermission("anvileye.scan")).thenReturn(false);
+        when(basicOnly.hasPermission("anvileye.cancel")).thenReturn(false);
+        when(basicOnly.hasPermission("anvileye.export")).thenReturn(false);
+        when(basicOnly.hasPermission("anvileye.admin")).thenReturn(false);
 
         command.onCommand(basicOnly, bukkitCmd, "rscan", new String[]{"lag"});
         command.onCommand(basicOnly, bukkitCmd, "rscan", new String[]{"cancel"});
@@ -62,10 +62,10 @@ class ScanCommandTest {
         command.onCommand(basicOnly, bukkitCmd, "rscan", new String[]{"metrics"});
         command.onCommand(basicOnly, bukkitCmd, "rscan", new String[]{"reload"});
 
-        verify(basicOnly).sendMessage("§cNo tienes permiso: rustscan.scan");
-        verify(basicOnly).sendMessage("§cNo tienes permiso: rustscan.cancel");
-        verify(basicOnly).sendMessage("§cNo tienes permiso: rustscan.export");
-        verify(basicOnly, times(3)).sendMessage("§cNo tienes permiso: rustscan.admin");
+        verify(basicOnly).sendMessage("§cNo tienes permiso: anvileye.scan");
+        verify(basicOnly).sendMessage("§cNo tienes permiso: anvileye.cancel");
+        verify(basicOnly).sendMessage("§cNo tienes permiso: anvileye.export");
+        verify(basicOnly, times(3)).sendMessage("§cNo tienes permiso: anvileye.admin");
         verifyNoInteractions(manager);
     }
 
@@ -147,7 +147,7 @@ class ScanCommandTest {
         command.onCommand(op, bukkitCmd, "rscan", new String[]{});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"help"});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"subcomando_raro"});
-        verify(op, times(3)).sendMessage("§bRustScan §7- comandos:");
+        verify(op, times(3)).sendMessage("§bAnvilEye §7- comandos:");
 
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"status"});
         command.onCommand(op, bukkitCmd, "rscan", new String[]{"reload"});
@@ -324,7 +324,7 @@ class ScanCommandTest {
         assertTrue(entSess.progressText().contains("0/1089 chunks"), entSess.progressText());
 
         verify(op).sendMessage("§7Radio máximo permitido: 16. Se usará 16.");
-        verify(op).sendMessage("§c[RustScan] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
+        verify(op).sendMessage("§c[AnvilEye] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
     }
 
     @Test
@@ -485,7 +485,7 @@ class ScanCommandTest {
         assertTrue(reqs.get(3).contains("mode\taudit\n") && !reqs.get(3).contains("include_players\ttrue\n"));
         assertFalse(ScanManager.isFolia());
 
-        // TabComplete sin permiso rustscan.use no filtra historial ni subcomandos
+        // TabComplete sin permiso anvileye.use no filtra historial ni subcomandos
         CommandSender unpriv = mock(CommandSender.class);
         when(unpriv.hasPermission(anyString())).thenReturn(false);
         assertTrue(cmd.onTabComplete(unpriv, bukkitCmd, "rscan", new String[]{""}).isEmpty());
@@ -544,7 +544,7 @@ class ScanCommandTest {
             when(world.getMaxHeight()).thenReturn(320);
             cmd.onCommand(op, bukkitCmd, "rscan",
                     new String[]{"blocks", "stone", "1", "--offline", "--y", "400:500"});
-            verify(op).sendMessage("§c[RustScan] No hay mundos con un rango Y válido.");
+            verify(op).sendMessage("§c[AnvilEye] No hay mundos con un rango Y válido.");
 
             // Flags sin valor devuelven error claro
             cmd.onCommand(op, bukkitCmd, "rscan", new String[]{"items", "diamond", "--min"});

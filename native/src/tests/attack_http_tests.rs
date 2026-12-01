@@ -1,4 +1,4 @@
-// Attack-surface tests for RustScan's embedded HTTP server, auth and network layer.
+// Attack-surface tests for AnvilEye's embedded HTTP server, auth and network layer.
 // Security auditor subagent: add deterministic, local-only attack tests here.
 // Tests may intentionally fail when they demonstrate a real vulnerability; do not weaken them.
 //
@@ -807,7 +807,7 @@ fn attack_metrics_path_collision_keeps_auth_first() {
     let with_auth = get(port, "/api/overview", Some("collide"));
     assert!(with_auth.starts_with("HTTP/1.1 200 OK"), "{with_auth}");
     assert!(
-        with_auth.contains("# HELP rustscan_server_tps"),
+        with_auth.contains("# HELP anvileye_server_tps"),
         "la rama /metrics debe responder Prometheus: {with_auth}"
     );
     rt.stop();

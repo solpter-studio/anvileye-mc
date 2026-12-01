@@ -1,4 +1,4 @@
-// Attack-surface tests for RustScan's web dashboard, JSON/CSV exposure and browser-side security.
+// Attack-surface tests for AnvilEye's web dashboard, JSON/CSV exposure and browser-side security.
 // Security auditor subagent: add deterministic, local-only attack tests here.
 // Tests may intentionally fail when they demonstrate a real vulnerability; do not weaken them.
 //

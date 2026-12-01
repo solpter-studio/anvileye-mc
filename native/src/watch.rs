@@ -23,11 +23,11 @@ impl WatchEngine {
         self.enabled = enabled;
         if enabled {
             format!(
-                "OK\nLINE\t§a[RustScan] Watch activado §7(cada {}s, umbral lag {:.1}, delta +{:.1})\n",
+                "OK\nLINE\t§a[AnvilEye] Watch activado §7(cada {}s, umbral lag {:.1}, delta +{:.1})\n",
                 cfg.watch_interval_seconds, cfg.watch_lag_threshold, cfg.watch_delta_threshold
             )
         } else {
-            "OK\nLINE\t§e[RustScan] Watch desactivado.\n".to_string()
+            "OK\nLINE\t§e[AnvilEye] Watch desactivado.\n".to_string()
         }
     }
 
@@ -39,7 +39,7 @@ impl WatchEngine {
             "§7inactivo"
         };
         out.push_str(&format!(
-            "LINE\t§b[RustScan] §fWatch: {} §7· cada {}s · radio {}\n",
+            "LINE\t§b[AnvilEye] §fWatch: {} §7· cada {}s · radio {}\n",
             state_str, cfg.watch_interval_seconds, cfg.watch_radius
         ));
         out.push_str(&format!(
@@ -138,7 +138,7 @@ impl WatchEngine {
                 };
                 return (
                     format!(
-                        "OK\nLINE\t§a[RustScan] Watch OK §7({}, id {})\n",
+                        "OK\nLINE\t§a[AnvilEye] Watch OK §7({}, id {})\n",
                         info,
                         clean_tsv(&result.scan_id)
                     ),
@@ -178,14 +178,14 @@ impl WatchEngine {
                     .or(hotspot);
                 let prev_id = previous.as_ref().map(|p| p.scan_id.as_str()).unwrap_or("-");
                 let msg = format!(
-                    "[RustScan ALERTA] Pico de lag +{:.1} en {} [{},{}] ({:.1} -> {:.1}, diff {} -> {})",
+                    "[AnvilEye ALERTA] Pico de lag +{:.1} en {} [{},{}] ({:.1} -> {:.1}, diff {} -> {})",
                     s.delta, s.world, s.x, s.z, s.before, s.after, prev_id, result.scan_id
                 );
                 (at, msg, chunk_focus, Some(s.delta))
             } else {
                 let h = hotspot.unwrap();
                 let msg = format!(
-                    "[RustScan ALERTA] Umbral de lag superado en {} [{},{}]: {:.1} >= {:.1} (ent {}, tiles {}, hoppers {}, spawners {})",
+                    "[AnvilEye ALERTA] Umbral de lag superado en {} [{},{}]: {:.1} >= {:.1} (ent {}, tiles {}, hoppers {}, spawners {})",
                     h.world,
                     h.x,
                     h.z,

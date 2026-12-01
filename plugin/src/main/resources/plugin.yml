@@ -1,6 +1,6 @@
-name: RustScan
+name: AnvilEye
 version: '1.0.0'
-main: com.agustin.rustscan.RustScanPlugin
+main: com.agustin.anvileye.AnvilEyePlugin
 api-version: '1.21'
 folia-supported: true
 description: Rust-first offline Anvil (.mca/LZ4), playerdata, anti-illegals, chunk health & lag scanner for Paper and Folia
@@ -11,25 +11,25 @@ commands:
   rscan:
     description: Scan blocks, entities, lag, shulkers/items, playerdata, anti-illegals, chunk health & Web UI
     usage: /rscan <blocks|entities|lag|items|players|health|audit|offline|clusters|heatmap|history|diff|watch|metrics|web|status|cancel|export|reload>
-    permission: rustscan.use
-    aliases: [rustscan]
+    permission: anvileye.use
+    aliases: [anvil, ae]
 
 permissions:
-  rustscan.use:
-    description: Basic access to RustScan commands and reports
+  anvileye.use:
+    description: Basic access to AnvilEye commands and reports
     default: op
-  rustscan.scan:
+  anvileye.scan:
     description: Run online and offline scans
     default: op
-  rustscan.export:
+  anvileye.export:
     description: Export scan results to JSON or CSV
     default: op
-  rustscan.cancel:
+  anvileye.cancel:
     description: Cancel active scans
     default: op
-  rustscan.alerts:
+  anvileye.alerts:
     description: Receive automatic lag watch alerts
     default: op
-  rustscan.admin:
+  anvileye.admin:
     description: Reload configuration and manage lag watch
     default: op

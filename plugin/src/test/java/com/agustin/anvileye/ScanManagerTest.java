@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -31,7 +31,7 @@ class ScanManagerTest {
 
     @Test
     void startRejectsConcurrentScanAndStatusCancelWork() {
-        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        AnvilEyePlugin plugin = mock(AnvilEyePlugin.class);
         when(plugin.getConfig()).thenReturn(new YamlConfiguration());
         when(plugin.getLogger()).thenReturn(mock(Logger.class));
         Config cfg = new Config(plugin);
@@ -45,8 +45,8 @@ class ScanManagerTest {
         // Sin escaneo activo
         manager.status(sender);
         manager.cancel(sender);
-        verify(sender).sendMessage("§b[RustScan] §7No hay ningún escaneo activo.");
-        verify(sender).sendMessage("§7[RustScan] No hay ningún escaneo que cancelar.");
+        verify(sender).sendMessage("§b[AnvilEye] §7No hay ningún escaneo activo.");
+        verify(sender).sendMessage("§7[AnvilEye] No hay ningún escaneo que cancelar.");
         assertEquals(List.of("aa11", "bb22"), manager.historyIds());
 
         ScanSession s1 = mock(ScanSession.class);
@@ -65,17 +65,17 @@ class ScanManagerTest {
             verify(s2, never()).start();
 
             manager.status(sender);
-            verify(sender).sendMessage("§b[RustScan] §fEscaneando lag: 10/25 chunks (40%) · 0.5s");
+            verify(sender).sendMessage("§b[AnvilEye] §fEscaneando lag: 10/25 chunks (40%) · 0.5s");
 
             manager.cancel(sender);
             verify(s1).cancel();
-            verify(sender).sendMessage("§e[RustScan] Cancelando el escaneo...");
+            verify(sender).sendMessage("§e[AnvilEye] Cancelando el escaneo...");
         }
     }
 
     @Test
     void triggerWatchRespectsConfiguredWorldsMaxWorldsAndActiveScan() {
-        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        AnvilEyePlugin plugin = mock(AnvilEyePlugin.class);
         YamlConfiguration yaml = new YamlConfiguration();
         yaml.set("scan.max-worlds", 2);
         yaml.set("watch.radius", 1);
@@ -106,7 +106,7 @@ class ScanManagerTest {
             // Primera llamada manual arranca watch limitado a max-worlds=2 (world,world_nether)
             manager.triggerWatch(initiator, true);
             verify(api).beginScan("lag", "lag", "world,world_nether", 1, 18);
-            verify(initiator).sendMessage("§b[RustScan] §7Ejecutando comprobación watch (2 mundo(s), radio 1)...");
+            verify(initiator).sendMessage("§b[AnvilEye] §7Ejecutando comprobación watch (2 mundo(s), radio 1)...");
 
             // Mientras hay escaneo activo: automático omite en silencio, manual avisa al usuario
             CommandSender autoSender = mock(CommandSender.class);
@@ -115,13 +115,13 @@ class ScanManagerTest {
 
             manager.triggerWatch(initiator, true);
             verify(initiator).sendMessage(
-                    "§c[RustScan] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");
+                    "§c[AnvilEye] Ya hay un escaneo activo; no se puede ejecutar watch ahora.");
         }
     }
 
     @Test
     void startOfflineSavesWorldsBlocksConcurrentScansReportsProgressCancelsAndRendersResult() {
-        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        AnvilEyePlugin plugin = mock(AnvilEyePlugin.class);
         when(plugin.getConfig()).thenReturn(new YamlConfiguration());
         when(plugin.getLogger()).thenReturn(mock(Logger.class));
         Config cfg = new Config(plugin);
@@ -135,7 +135,7 @@ class ScanManagerTest {
 
         NativeBridge.Backend api = mock(NativeBridge.Backend.class);
         when(api.offlineProgress()).thenReturn("Escaneando offline blocks: 2/4 regiones (50%) · 120 chunks · 0.2s");
-        when(api.runOfflineScan(anyString())).thenReturn("OK\nLINE\t§a[RustScan] Resultado offline OK\n");
+        when(api.runOfflineScan(anyString())).thenReturn("OK\nLINE\t§a[AnvilEye] Resultado offline OK\n");
         when(api.cancelOfflineScan()).thenReturn("OK\t1");
 
         ScanManager manager = new ScanManager(plugin, cfg, worker, api);
@@ -161,16 +161,16 @@ class ScanManagerTest {
 
             // status() y cancel() delegan al backend offline
             manager.status(sender);
-            verify(sender).sendMessage("§b[RustScan] §fEscaneando offline blocks: 2/4 regiones (50%) · 120 chunks · 0.2s");
+            verify(sender).sendMessage("§b[AnvilEye] §fEscaneando offline blocks: 2/4 regiones (50%) · 120 chunks · 0.2s");
 
             manager.cancel(sender);
             verify(api).cancelOfflineScan();
-            verify(sender).sendMessage("§e[RustScan] Cancelando el escaneo offline...");
+            verify(sender).sendMessage("§e[AnvilEye] Cancelando el escaneo offline...");
 
             // Ejecutar el worker completa el escaneo, libera offlineActive y renderiza la respuesta
             assertEquals(1, pendingWork.size());
             pendingWork.get(0).run();
-            verify(sender).sendMessage("§a[RustScan] Resultado offline OK");
+            verify(sender).sendMessage("§a[AnvilEye] Resultado offline OK");
 
             // Ya liberado: permite un nuevo escaneo offline
             assertTrue(manager.startOffline(sender, "mode\tlag\n", List.of(), "§bSegundo offline"));

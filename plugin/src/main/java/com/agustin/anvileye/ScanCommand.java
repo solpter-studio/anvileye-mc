@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -21,25 +21,25 @@ import java.util.function.Supplier;
 /** Comando /rscan y autocompletado; delega toda la lógica al motor Rust. */
 public final class ScanCommand implements CommandExecutor, TabCompleter {
 
-    private final RustScanPlugin plugin;
+    private final AnvilEyePlugin plugin;
     private final Supplier<List<String>> materialSupplier;
     private final Supplier<List<String>> itemSupplier;
     private final Function<Material, BlockData> blockDataFactory;
     private final Predicate<Material> isBlockPredicate;
     private final Predicate<Material> isItemPredicate;
 
-    public ScanCommand(RustScanPlugin plugin) {
+    public ScanCommand(AnvilEyePlugin plugin) {
         this(plugin, ScanCommand::materialNames, ScanCommand::itemNames,
                 Material::createBlockData, Material::isBlock, Material::isItem);
     }
 
-    ScanCommand(RustScanPlugin plugin, Supplier<List<String>> materialSupplier) {
+    ScanCommand(AnvilEyePlugin plugin, Supplier<List<String>> materialSupplier) {
         this(plugin, materialSupplier, materialSupplier,
                 Material::createBlockData, Material::isBlock, Material::isItem);
     }
 
     ScanCommand(
-            RustScanPlugin plugin,
+            AnvilEyePlugin plugin,
             Supplier<List<String>> materialSupplier,
             Function<Material, BlockData> blockDataFactory,
             Predicate<Material> isBlockPredicate) {
@@ -48,7 +48,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     }
 
     ScanCommand(
-            RustScanPlugin plugin,
+            AnvilEyePlugin plugin,
             Supplier<List<String>> materialSupplier,
             Supplier<List<String>> itemSupplier,
             Function<Material, BlockData> blockDataFactory,
@@ -64,8 +64,8 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!sender.hasPermission("rustscan.use")) {
-            sender.sendMessage("§cNo tienes permiso para usar RustScan.");
+        if (!sender.hasPermission("anvileye.use")) {
+            sender.sendMessage("§cNo tienes permiso para usar AnvilEye.");
             return true;
         }
         if (args.length == 0) {
@@ -74,17 +74,17 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
         }
 
         switch (args[0].toLowerCase(Locale.ROOT)) {
-            case "blocks" -> { if (require(sender, "rustscan.scan")) startBlocks(sender, args, 1, false); }
-            case "entities" -> { if (require(sender, "rustscan.scan")) startEntities(sender, args, 1, false); }
-            case "lag" -> { if (require(sender, "rustscan.scan")) startLag(sender, args, 1, false); }
-            case "items" -> { if (require(sender, "rustscan.scan")) startItems(sender, args, 1); }
-            case "players" -> { if (require(sender, "rustscan.scan")) startPlayers(sender, args, 1); }
-            case "health" -> { if (require(sender, "rustscan.scan")) startHealth(sender, args, 1); }
-            case "audit" -> { if (require(sender, "rustscan.scan")) startAudit(sender, args, 1); }
-            case "offline" -> { if (require(sender, "rustscan.scan")) startOfflineShortcut(sender, args); }
+            case "blocks" -> { if (require(sender, "anvileye.scan")) startBlocks(sender, args, 1, false); }
+            case "entities" -> { if (require(sender, "anvileye.scan")) startEntities(sender, args, 1, false); }
+            case "lag" -> { if (require(sender, "anvileye.scan")) startLag(sender, args, 1, false); }
+            case "items" -> { if (require(sender, "anvileye.scan")) startItems(sender, args, 1); }
+            case "players" -> { if (require(sender, "anvileye.scan")) startPlayers(sender, args, 1); }
+            case "health" -> { if (require(sender, "anvileye.scan")) startHealth(sender, args, 1); }
+            case "audit" -> { if (require(sender, "anvileye.scan")) startAudit(sender, args, 1); }
+            case "offline" -> { if (require(sender, "anvileye.scan")) startOfflineShortcut(sender, args); }
             case "status" -> plugin.scans().status(sender);
-            case "cancel" -> { if (require(sender, "rustscan.cancel")) plugin.scans().cancel(sender); }
-            case "export" -> { if (require(sender, "rustscan.export")) export(sender, args); }
+            case "cancel" -> { if (require(sender, "anvileye.cancel")) plugin.scans().cancel(sender); }
+            case "export" -> { if (require(sender, "anvileye.export")) export(sender, args); }
             case "history" -> history(sender, args);
             case "diff" -> {
                 String a = args.length > 1 ? args[1] : "";
@@ -96,13 +96,13 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 plugin.scans().clusters(sender, id);
             }
             case "heatmap" -> heatmap(sender, args);
-            case "watch" -> { if (require(sender, "rustscan.admin")) watch(sender, args); }
+            case "watch" -> { if (require(sender, "anvileye.admin")) watch(sender, args); }
             case "metrics", "web" -> {
-                if (require(sender, "rustscan.admin")) {
+                if (require(sender, "anvileye.admin")) {
                     plugin.scans().metrics(sender);
                 }
             }
-            case "reload" -> { if (require(sender, "rustscan.admin")) plugin.scans().reload(sender); }
+            case "reload" -> { if (require(sender, "anvileye.admin")) plugin.scans().reload(sender); }
             default -> usage(sender);
         }
         return true;
@@ -307,7 +307,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 }
             }
             if (!anyOverlap) {
-                sender.sendMessage("§c[RustScan] No hay mundos con un rango Y válido.");
+                sender.sendMessage("§c[AnvilEye] No hay mundos con un rango Y válido.");
                 return;
             }
         }
@@ -352,22 +352,22 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
                 ? "playerdata/*.dat"
                 : (radius < 0 ? "todas las regiones .mca" : "radio " + radius + " chunks");
         String worldDesc = worlds.size() == 1 ? worlds.get(0).getName() : worlds.size() + " mundos";
-        String startMsg = "§b[RustScan] §7Escaneo offline (.mca) §f" + mode
+        String startMsg = "§b[AnvilEye] §7Escaneo offline (.mca) §f" + mode
                 + ((mode.equals("blocks") || mode.equals("items") || mode.equals("players")) ? " §e" + targets : "")
                 + " §7en §f" + worldDesc + " §7(" + scope + ", " + cfg.offlineThreads + " hilos Rust)...";
         List<World> toSave = (p.save || cfg.offlineSaveBeforeScan) ? worlds : List.of();
         if (!plugin.scans().startOffline(sender, sb.toString(), toSave, startMsg)) {
-            sender.sendMessage("§c[RustScan] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
+            sender.sendMessage("§c[AnvilEye] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
         }
     }
 
     private void launch(CommandSender sender, ScanSession session) {
         if (ScanManager.isFolia()) {
-            sender.sendMessage("§e[RustScan] En Folia usa el modo offline (ej. §f/rscan offline ...§e o §f--offline§e) para escanear sin violar hilos de región.");
+            sender.sendMessage("§e[AnvilEye] En Folia usa el modo offline (ej. §f/rscan offline ...§e o §f--offline§e) para escanear sin violar hilos de región.");
             return;
         }
         if (!plugin.scans().start(session)) {
-            sender.sendMessage("§c[RustScan] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
+            sender.sendMessage("§c[AnvilEye] Ya hay un escaneo en curso. Usa §f/rscan cancel§c o espera.");
         }
     }
 
@@ -567,7 +567,7 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
     }
 
     private static void usage(CommandSender sender) {
-        sender.sendMessage("§bRustScan §7- comandos:");
+        sender.sendMessage("§bAnvilEye §7- comandos:");
         sender.sendMessage("§f/rscan blocks <mat[,mat]> [radio] [--offline] [--save] [--y min:max] [--at x,z] [--world <w>|--all-worlds] [--export]");
         sender.sendMessage("§f/rscan entities [radio] [--offline] [--save] [--type <tipo>] [--at x,z] [--world <w>|--all-worlds] [--export]");
         sender.sendMessage("§f/rscan lag [radio] [--offline] [--save] [--at x,z] [--world <w>|--all-worlds] [--export]");
@@ -583,18 +583,18 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
-        if (!sender.hasPermission("rustscan.use")) {
+        if (!sender.hasPermission("anvileye.use")) {
             return List.of();
         }
         if (args.length == 1) {
             List<String> subs = new ArrayList<>();
-            if (sender.hasPermission("rustscan.scan")) {
+            if (sender.hasPermission("anvileye.scan")) {
                 subs.addAll(List.of("blocks", "entities", "lag", "items", "players", "health", "audit", "offline"));
             }
             subs.addAll(List.of("clusters", "heatmap", "status", "history", "diff", "metrics", "web", "help"));
-            if (sender.hasPermission("rustscan.cancel")) subs.add("cancel");
-            if (sender.hasPermission("rustscan.export")) subs.add("export");
-            if (sender.hasPermission("rustscan.admin")) subs.addAll(List.of("watch", "reload"));
+            if (sender.hasPermission("anvileye.cancel")) subs.add("cancel");
+            if (sender.hasPermission("anvileye.export")) subs.add("export");
+            if (sender.hasPermission("anvileye.admin")) subs.addAll(List.of("watch", "reload"));
             return filter(subs, args[0]);
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
@@ -619,21 +619,21 @@ public final class ScanCommand implements CommandExecutor, TabCompleter {
 
         if (args.length == 2) {
             return switch (sub) {
-                case "blocks" -> sender.hasPermission("rustscan.scan") ? commaSuggestions(materialSupplier.get(), last) : List.of();
-                case "items", "players" -> sender.hasPermission("rustscan.scan") ? commaSuggestions(itemSupplier.get(), last) : List.of();
-                case "health", "audit" -> sender.hasPermission("rustscan.scan") ? filter(List.of("all"), last) : List.of();
+                case "blocks" -> sender.hasPermission("anvileye.scan") ? commaSuggestions(materialSupplier.get(), last) : List.of();
+                case "items", "players" -> sender.hasPermission("anvileye.scan") ? commaSuggestions(itemSupplier.get(), last) : List.of();
+                case "health", "audit" -> sender.hasPermission("anvileye.scan") ? filter(List.of("all"), last) : List.of();
                 case "entities" -> List.of();
-                case "offline" -> sender.hasPermission("rustscan.scan")
+                case "offline" -> sender.hasPermission("anvileye.scan")
                         ? filter(List.of("audit", "blocks", "entities", "health", "items", "lag", "players"), last)
                         : List.of();
-                case "export" -> sender.hasPermission("rustscan.export") ? filter(List.of("json", "csv"), last) : List.of();
+                case "export" -> sender.hasPermission("anvileye.export") ? filter(List.of("json", "csv"), last) : List.of();
                 case "diff", "clusters", "heatmap" -> filter(plugin.scans().historyIds(), last);
-                case "watch" -> sender.hasPermission("rustscan.admin") ? filter(List.of("status", "on", "off", "now"), last) : List.of();
+                case "watch" -> sender.hasPermission("anvileye.admin") ? filter(List.of("status", "on", "off", "now"), last) : List.of();
                 default -> List.of();
             };
         }
         if (args.length == 3 && sub.equals("offline")) {
-            if (!sender.hasPermission("rustscan.scan")) return List.of();
+            if (!sender.hasPermission("anvileye.scan")) return List.of();
             return switch (args[1].toLowerCase(Locale.ROOT)) {
                 case "blocks" -> commaSuggestions(materialSupplier.get(), last);
                 case "items", "players" -> commaSuggestions(itemSupplier.get(), last);

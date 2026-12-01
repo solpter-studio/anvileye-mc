@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-**RustScan** is licensed under the MIT License (see `LICENSE`).
+**AnvilEye** is licensed under the MIT License (see `LICENSE`).
 
 The compiled native library (`libscancore.so` / `scancore.dll` / `libscancore.dylib`)
 statically links the following open-source Rust crates, all under permissive licenses:

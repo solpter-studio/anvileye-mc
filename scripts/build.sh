@@ -36,5 +36,5 @@ echo "[3/3] Tests Java (JUnit + smoke JNI real) y empaquetado del plugin..."
 cd "$ROOT/plugin"
 mvn -q clean package
 
-JAR="$(ls "$ROOT"/plugin/target/RustScan-*.jar | head -1)"
+JAR="$(ls "$ROOT"/plugin/target/AnvilEye-*.jar | head -1)"
 echo "JAR generado: $JAR"

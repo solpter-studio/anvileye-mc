@@ -1,5 +1,5 @@
 # ============================================================================
-# RustScan v1.0.0 — Configuration (Agustin & Solpter Studio)
+# AnvilEye v1.0.0 — Configuration (Agustin & Solpter Studio)
 # ============================================================================
 
 # Radius limits for live (online) scans (in chunks)
@@ -26,10 +26,10 @@ lag:
 
 history:
   max-entries: 20
-  directory: history         # Relative to plugins/RustScan/
+  directory: history         # Relative to plugins/AnvilEye/
 
 export:
-  directory: exports         # Relative to plugins/RustScan/
+  directory: exports         # Relative to plugins/AnvilEye/
 
 # Periodic background lag monitor & webhook alerts (Paper; use offline lag on Folia)
 watch:

@@ -9,9 +9,9 @@
 
 ## Reporting a vulnerability
 
-**Do not open a public GitHub issue for security problems.**
+**Do not open a public issue for security problems.**
 
-Use GitHub's **private vulnerability reporting** (Security → Advisories → "Report a vulnerability") on the RustScan repository. Include:
+Contact **Agustin / Solpter Studio** privately through Modrinth or the private repository's security advisory. Include:
 
 - Affected version and platform (`linux-x86_64`, `windows-x86_64`, …).
 - A minimal reproduction (command, HTTP request or `config.yml`).
@@ -22,7 +22,7 @@ You will receive an acknowledgement within 72 hours. Please allow a reasonable d
 
 ## Security model
 
-RustScan's embedded web panel is a **single-tenant admin tool**, not a multi-user portal.
+AnvilEye's embedded web panel is a **single-tenant admin tool**, not a multi-user portal.
 
 - **Disabled by default:** `metrics.enabled: false`; no HTTP listener is created.
 - **Loopback by default:** `metrics.bind: 127.0.0.1`; remote access is expected through an SSH tunnel or a TLS reverse proxy.
@@ -51,7 +51,7 @@ RustScan's embedded web panel is a **single-tenant admin tool**, not a multi-use
 ## Out of scope
 
 - Exposing the panel publicly without a token, TLS or firewall (operator misconfiguration).
-- Attacks that require an already-compromised Minecraft server account with `rustscan.admin`.
+- Attacks that require an already-compromised Minecraft server account with `anvileye.admin`.
 - Denial of service against a server that already allows arbitrary local connections; the panel limits concurrency and read/write deadlines but is not a general-purpose WAF.
 - Vulnerabilities in Paper/Folia, the JVM or Minecraft itself.
 

@@ -5,11 +5,11 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.agustin</groupId>
-    <artifactId>rustscan</artifactId>
+    <artifactId>anvileye</artifactId>
     <version>1.0.0</version>
     <packaging>jar</packaging>
 
-    <name>RustScan</name>
+    <name>AnvilEye</name>
     <description>Escaneo de regiones para Paper/Folia con nucleo Rust</description>
     <organization>
         <name>Solpter Studio</name>
@@ -55,7 +55,7 @@
     </dependencies>
 
     <build>
-        <finalName>RustScan-${project.version}</finalName>
+        <finalName>AnvilEye-${project.version}</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

@@ -1,4 +1,4 @@
-package com.agustin.rustscan;
+package com.agustin.anvileye;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
@@ -161,8 +161,8 @@ class ScanManagerRenderTest {
         ScanManager.renderHeatmap(sender, null);
         ScanManager.renderHeatmap(sender, "");
         ScanManager.renderHeatmap(sender, "ERR\t1\tsin chunks");
-        verify(sender, times(2)).sendMessage("§c[RustScan] Error en heatmap: §fsin respuesta");
-        verify(sender).sendMessage("§c[RustScan] Error en heatmap: §fsin chunks");
+        verify(sender, times(2)).sendMessage("§c[AnvilEye] Error en heatmap: §fsin respuesta");
+        verify(sender).sendMessage("§c[AnvilEye] Error en heatmap: §fsin chunks");
 
         CommandSender silent = mock(CommandSender.class);
         ScanManager.renderHeatmap(silent, "OK\nROW\t0\t.\t0\n");
@@ -197,7 +197,7 @@ class ScanManagerRenderTest {
 
     @Test
     void renderNativeOutputHandlesAllProtocolDirectivesAndIgnoresBlankOrOk() {
-        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        AnvilEyePlugin plugin = mock(AnvilEyePlugin.class);
         Logger logger = mock(Logger.class);
         when(plugin.getLogger()).thenReturn(logger);
 
@@ -230,7 +230,7 @@ class ScanManagerRenderTest {
         }
 
         verify(player).sendMessage("§aResumen listo");
-        verify(player).sendMessage("§c[RustScan] fallo controlado");
+        verify(player).sendMessage("§c[AnvilEye] fallo controlado");
         verify(logger).info("Servidor iniciado");
         verify(logger).warning("Puerto ocupado");
 
@@ -243,7 +243,7 @@ class ScanManagerRenderTest {
 
     @Test
     void renderNativeOutputAlertLogsWarningAndNotifiesOnlyPermittedPlayers() {
-        RustScanPlugin plugin = mock(RustScanPlugin.class);
+        AnvilEyePlugin plugin = mock(AnvilEyePlugin.class);
         Logger logger = mock(Logger.class);
         when(plugin.getLogger()).thenReturn(logger);
 
@@ -254,17 +254,17 @@ class ScanManagerRenderTest {
         when(world.getHighestBlockYAt(24, -8)).thenReturn(68);
 
         Player admin = mock(Player.class);
-        when(admin.hasPermission("rustscan.alerts")).thenReturn(true);
+        when(admin.hasPermission("anvileye.alerts")).thenReturn(true);
         when(admin.getWorld()).thenReturn(world);
 
         Player regular = mock(Player.class);
-        when(regular.hasPermission("rustscan.alerts")).thenReturn(false);
+        when(regular.hasPermission("anvileye.alerts")).thenReturn(false);
         when(regular.getWorld()).thenReturn(world);
 
         CommandSender console = mock(CommandSender.class);
         String alertOut = "OK\n"
-                + "ALERT\tworld\t1\t-1\t[RustScan ALERTA] Pico de lag +12.0\n"
-                + "ALERT\t\t0\t0\t[RustScan ALERTA] Alerta global\n";
+                + "ALERT\tworld\t1\t-1\t[AnvilEye ALERTA] Pico de lag +12.0\n"
+                + "ALERT\t\t0\t0\t[AnvilEye ALERTA] Alerta global\n";
 
         try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
             bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
@@ -273,13 +273,13 @@ class ScanManagerRenderTest {
             ScanManager.renderNativeOutput(plugin, console, alertOut, null);
         }
 
-        verify(logger).warning("[RustScan ALERTA] Pico de lag +12.0");
-        verify(logger).warning("[RustScan ALERTA] Alerta global");
+        verify(logger).warning("[AnvilEye ALERTA] Pico de lag +12.0");
+        verify(logger).warning("[AnvilEye ALERTA] Alerta global");
 
         ArgumentCaptor<Component> cap = ArgumentCaptor.forClass(Component.class);
         verify(admin).sendMessage(cap.capture());
         assertEquals("/tp 24 69 -8", cap.getValue().clickEvent().value());
-        verify(admin).sendMessage("§c[RustScan ALERTA] Alerta global");
+        verify(admin).sendMessage("§c[AnvilEye ALERTA] Alerta global");
 
         verify(regular, never()).sendMessage(any(Component.class));
         verify(regular, never()).sendMessage(anyString());

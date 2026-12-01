@@ -145,7 +145,7 @@ pub fn diff_records(a: &ScanRecord, b: &ScanRecord) -> Result<DiffReport, String
 pub fn format_diff_output(a: &ScanRecord, b: &ScanRecord, r: &DiffReport, top_chunks: usize) -> String {
     let mut out = String::from("OK\n");
     out.push_str(&format!(
-        "LINE\t§b[RustScan] §fDiff §e{} §7-> §e{} §7[{}] total: §f{} -> {} ({})\n",
+        "LINE\t§b[AnvilEye] §fDiff §e{} §7-> §e{} §7[{}] total: §f{} -> {} ({})\n",
         clean_tsv(&a.scan_id),
         clean_tsv(&b.scan_id),
         clean_tsv(&a.scan_type),
@@ -347,7 +347,7 @@ pub fn find_clusters(scan: &ScanRecord, min_value: f64) -> Vec<ClusterInfo> {
 pub fn format_clusters_output(scan: &ScanRecord, clusters: &[ClusterInfo], top_chunks: usize) -> String {
     let mut out = String::from("OK\n");
     out.push_str(&format!(
-        "LINE\t§b[RustScan] §fClusters detectados §7(id {}, {}, {} cluster(s)):\n",
+        "LINE\t§b[AnvilEye] §fClusters detectados §7(id {}, {}, {} cluster(s)):\n",
         clean_tsv(&scan.scan_id),
         clean_tsv(&scan.scan_type),
         clusters.len()

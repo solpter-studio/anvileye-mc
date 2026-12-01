@@ -1,4 +1,4 @@
-name: RustScan CI
+name: AnvilEye CI
 
 on:
   push:
@@ -135,7 +135,7 @@ jobs:
 
       - name: Verify exact 5 native binary paths and generate checksums.txt
         run: |
-          JAR=$(ls plugin/target/RustScan-*.jar | head -1)
+          JAR=$(ls plugin/target/AnvilEye-*.jar | head -1)
           JAR_NAME=$(basename "$JAR")
           LIST=$(unzip -l "$JAR")
           echo "$LIST" | grep -E "native/|plugin.yml|config.yml"
@@ -163,16 +163,16 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            plugin/target/RustScan-*.jar
+            plugin/target/AnvilEye-*.jar
             plugin/target/checksums.txt
 
       - name: Upload plugin JAR
         uses: actions/upload-artifact@v4
         with:
-          name: RustScan-universal-jar
+          name: AnvilEye-universal-jar
           path: |
-            plugin/target/RustScan-*.jar
-            plugin/target/RustScan-*.jar.sha256
+            plugin/target/AnvilEye-*.jar
+            plugin/target/AnvilEye-*.jar.sha256
             plugin/target/checksums.txt
           if-no-files-found: error
 
@@ -198,7 +198,7 @@ jobs:
       - name: Download universal JAR
         uses: actions/download-artifact@v4
         with:
-          name: RustScan-universal-jar
+          name: AnvilEye-universal-jar
           path: release-files
 
       - name: Publish GitHub Release on version tag
@@ -206,6 +206,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-files/RustScan-*.jar
-            release-files/RustScan-*.jar.sha256
+            release-files/AnvilEye-*.jar
+            release-files/AnvilEye-*.jar.sha256
             release-files/checksums.txt

@@ -13,7 +13,7 @@ pub fn build_alert_payload(
     let mut sb = String::with_capacity(384);
     sb.push('{');
     sb.push_str(&format!("\"content\":\"{}\",", json_escape(summary)));
-    sb.push_str("\"source\":\"RustScan\",");
+    sb.push_str("\"source\":\"AnvilEye\",");
     sb.push_str(&format!("\"alertType\":\"{}\",", json_escape(alert_type)));
     sb.push_str(&format!("\"scanId\":\"{}\",", json_escape(&result.scan_id)));
     sb.push_str("\"worlds\":[");
@@ -131,7 +131,7 @@ pub fn send_http_post(url: &str, json_body: &str) -> Result<u16, String> {
     let req = format!(
         "POST {path} HTTP/1.1\r\n\
          Host: {authority}\r\n\
-         User-Agent: RustScan/{}\r\n\
+         User-Agent: AnvilEye/{}\r\n\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n\

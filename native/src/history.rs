@@ -160,11 +160,11 @@ impl HistoryStore {
     pub fn format_history_lines(&self, limit: usize) -> String {
         let items = self.recent(limit);
         if items.is_empty() {
-            return "OK\nLINE\t§7[RustScan] El historial está vacío.\n".to_string();
+            return "OK\nLINE\t§7[AnvilEye] El historial está vacío.\n".to_string();
         }
         let mut out = String::from("OK\n");
         out.push_str(&format!(
-            "LINE\t§b[RustScan] §fHistorial reciente §7({}):\n",
+            "LINE\t§b[AnvilEye] §fHistorial reciente §7({}):\n",
             items.len()
         ));
         for r in items {
