@@ -13,9 +13,9 @@ de chunks, historial, diff, clusters BFS, heatmap 2D, watch, webhooks,
 Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamente
 como adaptador fino de Bukkit/Paper/Folia.
 
-> Estado: **v1.0.0**, **JAR de release** (generado por CI privado) probado en **Paper 1.21.11 (Java 21)**,
+> Estado: **v1.0.0**, **JAR universal** (generado por CI público) probado en **Paper 1.21.11 (Java 21)**,
 > **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**167 tests
-> automatizados**: 132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP + integración real en las 4 versiones). El build local de desarrollo es **solo Linux x86_64**; el JAR universal de 5 plataformas lo produce el CI privado.
+> automatizados**: 132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP + integración real en las 4 versiones). El build local de desarrollo es **solo Linux x86_64**; el JAR universal de 5 plataformas lo produce el CI.
 
 ## Compatibilidad verificada (`1.21.11` en adelante)
 
@@ -91,12 +91,18 @@ libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + f
   native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 132 tests unitarios)
 ```
 
-## Compilación
+## Compilar y probar
 
-El código fuente es privado. Las builds de release (JAR universal de 5 plataformas)
-se generan en CI privado; un build local con `./scripts/build.sh` produce únicamente
-`linux-x86_64`. No se publican instrucciones de compilación para usuarios finales.
+Requisitos: Rust, JDK 21+ y Maven.
 
+```bash
+./scripts/build.sh
+./scripts/test-server.sh
+```
+
+- `./scripts/build.sh` ejecuta **132 tests unitarios de Rust**, compila
+  la librería nativa en release, ejecuta **35 tests Java (JUnit 5 + Mockito +
+  smoke test JNI real)** (**167 tests en total**) y empaqueta `plugin/target/AnvilEye-1.0.0.jar`.
 - `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21 y valida todos los
   comandos online/offline, shulker real 1.21, `playerdata/*.dat` + `usercache.json`,
   auditoría anti-ilegales, salud de chunks, webhooks HTTP, Prometheus `/metrics`,

@@ -10,7 +10,7 @@
 
 **Offline Anvil (`.mca`), `playerdata`, Anti-Illegals, Chunk Health & Lag Scanner for Paper and Folia — powered by a native Rust engine (~81% Rust / ~19% Java).**
 
-> **v1.0.0** · **Release JAR** (built by private CI) tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`). Local development builds are **Linux x86_64 only**; the universal 5-platform JAR is produced by the private CI.  
+> **v1.0.0** · **Universal JAR** (built by GitHub Actions) tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`). Local development builds are **Linux x86_64 only**; the universal 5-platform JAR is produced by CI.  
 > Built by **Agustin & [Solpter Studio](https://modrinth.com/organization/solpter-studio)** · MIT License · **167 automated tests** (132 Rust + 35 Java including real JNI smoke tests and 45 web/HTTP attack tests).
 
 ---
@@ -101,11 +101,14 @@ anvileye.example.com {
 
 Because AnvilEye embeds compiled Rust libraries (`libscancore.so`, `scancore.dll`, `libscancore.dylib`) inside the universal JAR, transparency is a first-class priority:
 
-- **Pure Rust core:** zero `unsafe` blocks in AnvilEye, zero external C/OpenSSL libraries (only `jni`, `flate2` with pure-Rust `rust_backend`, and `lz4_flex`). See `THIRD_PARTY_LICENSES.md`.
+- **100% Open Source & Pure Rust:** zero `unsafe` blocks in AnvilEye, zero external C/OpenSSL libraries (only `jni`, `flate2` with pure-Rust `rust_backend`, and `lz4_flex`). See `THIRD_PARTY_LICENSES.md`.
 - **Security policy:** see [SECURITY.md](SECURITY.md) for the threat model, supported versions and private vulnerability reporting.
-- **Binary checksums & private source:** every release ships `checksums.txt` with the SHA-256 of the JAR and of each native binary. The source code is **not publicly distributed**; binaries are built from a locked, reproducible toolchain in a private CI. Linux builds are verified against `glibc <= 2.35`.
+- **Reproducible CI & SLSA Provenance:** `.github/workflows/ci.yml` compiles all 5 targets from source with `cargo --locked`, verifies Linux `glibc <= 2.35`, attaches `checksums.txt` (SHA-256 for the JAR and every native binary), and publishes **GitHub Artifact Attestations** (`actions/attest-build-provenance`).
 - **Zero Telemetry & Safe Defaults:** `metrics.enabled: false` and `watch.enabled: false` by default; no outbound network connections unless you explicitly configure `watch.webhook-url`.
-- **No local build instructions are published** while the source remains private.
+- **Build Locally in One Command:**
+  ```bash
+  ./scripts/build.sh
+  ```
 
 ---
 
@@ -131,7 +134,7 @@ native/src/                                  (13 pure-Rust core modules ~81%)
   history.rs, exporter.rs, watch.rs, webhook.rs, metrics.rs, web.rs, model.rs, lib.rs
 ```
 
-- **Platforms bundled in the release JAR:** `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64`, `macos-x86_64` (built by private CI; a local `./scripts/build.sh` only produces `linux-x86_64`).
+- **Platforms bundled in the release JAR:** `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `macos-aarch64`, `macos-x86_64` (built by GitHub Actions; a local `./scripts/build.sh` only produces `linux-x86_64`).
 - **Linux requirement:** `glibc 2.35+` (Ubuntu 22.04+, Debian 12+, etc.; Alpine/musl containers are not supported).
 - **Authors:** Agustin & **Solpter Studio** (Modrinth).
 - **License:** MIT (`LICENSE`). Third-party crate licenses in `THIRD_PARTY_LICENSES.md`.

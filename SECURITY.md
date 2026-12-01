@@ -9,9 +9,9 @@
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for security problems.**
+**Do not open a public GitHub issue for security problems.**
 
-Contact **Agustin / Solpter Studio** privately through Modrinth or the private repository's security advisory. Include:
+Use GitHub's **private vulnerability reporting** (Security → Advisories → "Report a vulnerability") on the AnvilEye repository. Include:
 
 - Affected version and platform (`linux-x86_64`, `windows-x86_64`, …).
 - A minimal reproduction (command, HTTP request or `config.yml`).
