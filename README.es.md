@@ -14,8 +14,8 @@ Prometheus y **Panel Web interactivo embebido**), mientras Java actúa únicamen
 como adaptador fino de Bukkit/Paper/Folia.
 
 > Estado: **v1.0.0**, **JAR universal** probado en **Paper 1.21.11 (Java 21)**,
-> **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**122 tests
-> unitarios + smoke JNI real** + integración real en las 4 versiones).
+> **Paper 26.1.2**, **Paper 26.2** y **Paper 26.3 (Java 25)** (**167 tests
+> automatizados**: 132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP + integración real en las 4 versiones).
 
 ## Compatibilidad verificada (`1.21.11` en adelante)
 
@@ -57,7 +57,7 @@ Un único JAR compilado en bytecode Java 21 (`api-version: '1.21'`, `folia-suppo
 - `/rscan web` / `/rscan metrics` — servidor HTTP embebido en **Rust** con
   **Panel Web interactivo** (Canvas Heatmap 2D con zoom/pan/copy-`/tp`, tabla de
   alijos y jugadores, tabla de hallazgos `health`/`audit`, clusters, diff visual,
-  descarga JSON/CSV, gráfica de TPS/MSPT y token Bearer opcional) + `/metrics`
+  descarga JSON/CSV, gráfica de TPS/MSPT y auth Bearer obligatorio si `metrics.enabled`) + `/metrics`
   Prometheus y `/health`.
 - `/rscan clusters [id]` · `/rscan heatmap [id]` · `/rscan history [n]` ·
   `/rscan diff [idA] [idB]` · `/rscan watch <status|on|off|now>` ·
@@ -88,7 +88,7 @@ libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + f
   native/src/exporter.rs  -> exportación directa a JSON (incl. containers y findings) y CSV
   native/src/watch.rs     -> evaluación de umbrales, picos por diff y cooldown
   native/src/webhook.rs   -> payload JSON y cliente HTTP/1.1 POST en Rust (std::net)
-  native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 87 tests unitarios)
+  native/src/lib.rs       -> fachada JNI (y `native/src/tests/` con 132 tests unitarios)
 ```
 
 ## Compilar y probar
@@ -100,9 +100,9 @@ Requisitos: Rust, JDK 21+ y Maven.
 ./scripts/test-server.sh
 ```
 
-- `./scripts/build.sh` ejecuta **87 tests unitarios de Rust**, compila
+- `./scripts/build.sh` ejecuta **132 tests unitarios de Rust**, compila
   la librería nativa en release, ejecuta **35 tests Java (JUnit 5 + Mockito +
-  smoke test JNI real)** (**122 tests en total**) y empaqueta `plugin/target/RustScan-1.0.0.jar`.
+  smoke test JNI real)** (**167 tests en total**) y empaqueta `plugin/target/RustScan-1.0.0.jar`.
 - `./scripts/test-server.sh` arranca Paper 1.21.11 con Java 21 y valida todos los
   comandos online/offline, shulker real 1.21, `playerdata/*.dat` + `usercache.json`,
   auditoría anti-ilegales, salud de chunks, webhooks HTTP, Prometheus `/metrics`,
@@ -134,7 +134,7 @@ metrics:
   port: 9125
   path: "/metrics"
   web-enabled: true        # habilita el Panel Web interactivo en http://bind:port/
-  auth-token: ""           # opcional: exige Authorization: Bearer <token> o ?token=<token>
+  auth-token: ""           # OBLIGATORIO si metrics.enabled=true; usa un token largo. Solo Bearer (?token= se rechaza)
 offline:
   threads: 4
   max-radius: 512

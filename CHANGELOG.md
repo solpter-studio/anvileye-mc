@@ -4,7 +4,7 @@ Todos los cambios notables de **RustScan** se documentan en este archivo.
 
 ## [1.0.0] - 2026-11-29
 
-Primera versión estable lista para producción, con motor **Rust-first (~80 % Rust / ~20 % Java)**, **JAR universal compatible con Paper 1.21.11 – 26.3+ y Folia** (Java 21 y Java 25), **122 tests automatizados (incl. smoke test JNI real)** y auditoría QA adversarial sobre servidores Paper reales.
+Primera versión estable lista para producción, con motor **Rust-first (~80 % Rust / ~20 % Java)**, **JAR universal compatible con Paper 1.21.11 – 26.3+ y Folia** (Java 21 y Java 25), **167 tests automatizados** (132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP) y auditoría QA adversarial sobre servidores Paper reales.
 
 ### Añadido
 - **Compatibilidad universal Paper 1.21.11 – 26.3+ y Folia (`folia-supported: true`):**
@@ -22,10 +22,15 @@ Primera versión estable lista para producción, con motor **Rust-first (~80 % R
 - **Panel Web interactivo y Prometheus embebidos en Rust (`/rscan web`, `/rscan metrics`):**
   - **Dashboard rediseñado** (`native/src/dashboard.html`): workspace **map-first** con heatmap a sangre, pines de hallazgos/contenedores, filmstrip de escaneos, bottom sheet contextual, tablas densas, clusters BFS, diff visual y descarga JSON/CSV.
   - API JSON (`/api/overview`, `/api/history`, `/api/scan/<id>`, `/api/scan/<id>.csv`, `/api/clusters/<id>`, `/api/diff`), `/metrics` Prometheus y `/health`.
-- **Endurecimiento de seguridad y estabilidad (QA Red-Team Rondas 1–3):**
+- **Endurecimiento de seguridad y estabilidad (QA Red-Team Rondas 1–3 + auditoría web ofensiva):**
+  - **Auth fail-closed:** `/api/*` y `/metrics` exigen token aunque `auth-token` esté vacío; `/health` solo devuelve estado mínimo; `/` es shell estático.
+  - **Solo Bearer:** se rechaza `?token=` (fuga en URL/historial/logs); se rechazan `Authorization` duplicados y credenciales query+header en conflicto.
+  - **Anti-DNS-rebinding:** allowlist de `Host` (loopback + bind configurado) con `421`; parser estricto CRLF-only (sin LF-only/request smuggling).
+  - **Anti-fuerza bruta:** 20 fallos de auth/min por IP → `429` + `Retry-After`; comparación en tiempo constante.
+  - **CSP estricta:** `script-src 'self'` con JS externo (`/dashboard.js`), `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`; Prometheus escapa `\r`/`\t`.
   - Escape HTML `esc()` + cabeceras `CSP`, `X-Content-Type-Options: nosniff` y `X-Frame-Options: DENY` contra DOM XSS.
   - Concurrencia HTTP acotada anti-Slowloris (`MAX_CONCURRENT_HTTP = 16`, `503`), lectura completa de headers hasta `\r\n\r\n` (`16 KiB` máx → `431`, timeout → `408`, EOF incompleto → `400`), soporte `HEAD`, `Allow: GET, HEAD` en `405`.
-  - Autenticación `metrics.auth-token` aplicada a `/api/*` y `/metrics` con comparación en tiempo constante (`ct_eq`), esquema `Bearer` case-insensitive y URL-decoding en `?token=`. El shell estático de `/` se sirve sin datos para permitir recarga (F5), con modal de token y `sessionStorage`.
+  - Autenticación `metrics.auth-token` aplicada a `/api/*` y `/metrics` con comparación en tiempo constante (`ct_eq`), esquema `Bearer` case-insensitive. Solo `Authorization: Bearer`; se rechaza `?token=` y se falla cerrado si el token está vacío. El shell estático de `/` se sirve sin datos para permitir recarga (F5), con modal de token y `sessionStorage`.
   - Protección contra bombas de descompresión (`64 MiB` límite), tope `MAX_DEPTH = 96`, tope `MAX_PALETTE_ENTRIES = 4096` y neutralización de CSV Formula Injection.
   - Persistencia completa de `containers` y `findings` en `history/*.tsv` tras reinicios y apagado limpio sin `IllegalPluginAccessException`.
 - **CI multiplataforma (`.github/workflows/ci.yml`):**

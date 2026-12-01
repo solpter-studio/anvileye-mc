@@ -1,6 +1,6 @@
-use crate::model::{finite_or_zero, EngineConfig, ScanRecord};
+use crate::model::{finite_or_zero, now_millis, EngineConfig, ScanRecord};
 use crate::web;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 const MAX_CONCURRENT_HTTP: usize = 16;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const HTTP_READ_DEADLINE: Duration = Duration::from_secs(2);
+const AUTH_MAX_FAILURES: u32 = 20;
+const AUTH_WINDOW_MS: u64 = 60_000;
 
 #[derive(Default)]
 pub struct MetricsData {
@@ -51,6 +53,8 @@ pub struct MetricsData {
     pub max_history: usize,
     pub web_enabled: bool,
     pub auth_token: String,
+    pub allowed_host: String,
+    pub auth_failures: HashMap<String, (u32, u64)>,
 }
 
 /// Servidor HTTP embebido en Rust (std::net::TcpListener, cero dependencias)
@@ -95,6 +99,7 @@ impl MetricsRuntime {
             let mut d = lock_data(&self.data);
             d.web_enabled = cfg.metrics_web_enabled;
             d.auth_token = cfg.metrics_auth_token.clone();
+            d.allowed_host = cfg.metrics_bind.clone();
             d.max_history = cfg.history_max_entries.max(1);
             while d.recent_scans.len() > d.max_history {
                 d.recent_scans.remove(0);
@@ -400,10 +405,12 @@ fn read_http_headers(stream: &mut TcpStream) -> ReadHeaderOutcome {
                 let take = n.min(MAX_HEADER_BYTES.saturating_sub(prev_len));
                 buf.extend_from_slice(&chunk[..take]);
                 let start = prev_len.saturating_sub(3);
-                if buf[start..].windows(4).any(|w| w == b"\r\n\r\n")
-                    || buf[start..].windows(2).any(|w| w == b"\n\n")
-                {
+                if buf[start..].windows(4).any(|w| w == b"\r\n\r\n") {
                     return ReadHeaderOutcome::Complete(buf);
+                }
+                // Aceptar LF-only permite desincronización con proxies (request smuggling).
+                if buf[start..].windows(2).any(|w| w == b"\n\n") {
+                    return ReadHeaderOutcome::Incomplete;
                 }
                 if prev_len + n > MAX_HEADER_BYTES {
                     return ReadHeaderOutcome::TooLarge;
@@ -499,13 +506,64 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
         return;
     }
 
+    // Host allowlist: mitiga DNS rebinding (un dominio atacante que re-resuelve a 127.0.0.1).
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
+    let allowed_host = { lock_data(data).allowed_host.clone() };
+    if !host_allowed(&req, &allowed_host) {
+        write_response_ext(
+            &mut stream,
+            "421 Misdirected Request",
+            "text/plain",
+            SEC_HEADERS_API,
+            "misdirected request\n",
+            false,
+        );
+        return;
+    }
+
+    // JS estático del dashboard (público, sin datos) para permitir CSP strict `script-src 'self'`.
+    if path == "/dashboard.js" {
+        let web_enabled = lock_data(data).web_enabled;
+        if !web_enabled {
+            write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
+            return;
+        }
+        write_response_ext(
+            &mut stream,
+            "200 OK",
+            "application/javascript; charset=utf-8",
+            SEC_HEADERS_API,
+            web::DASHBOARD_JS,
+            is_head,
+        );
+        return;
+    }
+
     if path == "/health" {
-        let body = render_health(data);
+        let auth_token = { lock_data(data).auth_token.clone() };
+        let minimal = || {
+            format!(
+                "{{\"status\":\"ok\",\"engine\":\"rust\",\"version\":\"{}\"}}",
+                env!("CARGO_PKG_VERSION")
+            )
+        };
+        let body = if auth_token.is_empty() {
+            // Sin token configurado, /health solo expone estado mínimo no sensible.
+            minimal()
+        } else if is_authorized(&req, &auth_token) {
+            render_health(data)
+        } else {
+            // Liveness público: nunca 401/429 para no romper load balancers ni contar como fuerza bruta.
+            minimal()
+        };
         write_response_ext(
             &mut stream,
             "200 OK",
             "application/json; charset=utf-8",
-            "",
+            SEC_HEADERS_API,
             &body,
             is_head,
         );
@@ -513,10 +571,16 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
     }
 
     if path == metrics_path {
-        let auth_token = { lock_data(data).auth_token.clone() };
-        if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
-            write_unauthorized(&mut stream, is_head);
-            return;
+        match auth_gate(data, &peer_ip, &req, query) {
+            AuthGate::Allowed => {}
+            AuthGate::Denied => {
+                write_unauthorized(&mut stream, is_head);
+                return;
+            }
+            AuthGate::TooMany => {
+                write_too_many(&mut stream, is_head);
+                return;
+            }
         }
         let body = render_prometheus(data);
         write_response_ext(
@@ -540,10 +604,7 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
         || path.starts_with("/api/clusters/");
 
     if is_web_route {
-        let (web_enabled, auth_token) = {
-            let d = lock_data(data);
-            (d.web_enabled, d.auth_token.clone())
-        };
+        let web_enabled = lock_data(data).web_enabled;
         if !web_enabled {
             write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
             return;
@@ -561,9 +622,16 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
             );
             return;
         }
-        if !auth_token.is_empty() && !is_authorized(&req, query, &auth_token) {
-            write_unauthorized(&mut stream, is_head);
-            return;
+        match auth_gate(data, &peer_ip, &req, query) {
+            AuthGate::Allowed => {}
+            AuthGate::Denied => {
+                write_unauthorized(&mut stream, is_head);
+                return;
+            }
+            AuthGate::TooMany => {
+                write_too_many(&mut stream, is_head);
+                return;
+            }
         }
         if path == "/api/overview" {
             let body = {
@@ -722,7 +790,7 @@ fn handle_connection(mut stream: TcpStream, data: &Arc<Mutex<MetricsData>>, metr
     write_response_ext(&mut stream, "404 Not Found", "text/plain", "", "not found\n", is_head);
 }
 
-const SEC_HEADERS_HTML: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'\r\n";
+const SEC_HEADERS_HTML: &str = "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n";
 const SEC_HEADERS_API: &str = "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\n";
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -736,56 +804,144 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
+fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+    for line in req.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case(name) {
+                return Some(v.trim());
             }
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    None
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn is_authorized(req: &str, query: &str, expected: &str) -> bool {
-    let exp = expected.as_bytes();
-    if let Some(tok) = query_param(query, "token") {
-        let decoded = percent_decode(&tok);
-        if ct_eq(decoded.as_bytes(), exp) {
-            return true;
+fn normalize_host(host: &str) -> String {
+    let h = host.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return format!("[{}]", &rest[..end]).to_ascii_lowercase();
         }
     }
+    if let Some((base, port)) = h.rsplit_once(':') {
+        if !base.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return base.to_ascii_lowercase();
+        }
+    }
+    h.to_ascii_lowercase()
+}
+
+/// Allowlist de Host: mitiga DNS rebinding. Solo loopback, localhost y el bind configurado.
+fn host_allowed(req: &str, allowed_bind: &str) -> bool {
+    let Some(host) = header_value(req, "host") else {
+        return false;
+    };
+    let h = normalize_host(host);
+    if h == "127.0.0.1" || h == "localhost" || h == "[::1]" || h == "::1" {
+        return true;
+    }
+    let bind = normalize_host(allowed_bind);
+    if bind.is_empty() || bind == "0.0.0.0" || bind == "[::]" || bind == "::" {
+        return false;
+    }
+    h == bind
+}
+
+enum AuthGate {
+    Allowed,
+    Denied,
+    TooMany,
+}
+
+fn is_auth_limited(data: &Arc<Mutex<MetricsData>>, peer: &str) -> bool {
+    let d = lock_data(data);
+    d.auth_failures.get(peer).is_some_and(|(count, start)| {
+        now_millis().saturating_sub(*start) < AUTH_WINDOW_MS && *count >= AUTH_MAX_FAILURES
+    })
+}
+
+fn record_auth_failure(data: &Arc<Mutex<MetricsData>>, peer: &str) {
+    let now = now_millis();
+    let mut d = lock_data(data);
+    match d.auth_failures.get_mut(peer) {
+        Some((count, start)) => {
+            if now.saturating_sub(*start) >= AUTH_WINDOW_MS {
+                *count = 1;
+                *start = now;
+            } else {
+                *count = count.saturating_add(1);
+            }
+        }
+        None => {
+            d.auth_failures.insert(peer.to_string(), (1, now));
+        }
+    }
+}
+
+fn clear_auth_failures(data: &Arc<Mutex<MetricsData>>, peer: &str) {
+    let mut d = lock_data(data);
+    d.auth_failures.remove(peer);
+}
+
+fn auth_gate(data: &Arc<Mutex<MetricsData>>, peer: &str, req: &str, query: &str) -> AuthGate {
+    // Query-string credentials are intentionally rejected: they leak via URL/history/logs.
+    if query_param(query, "token").is_some() {
+        record_auth_failure(data, peer);
+        return if is_auth_limited(data, peer) {
+            AuthGate::TooMany
+        } else {
+            AuthGate::Denied
+        };
+    }
+    if is_auth_limited(data, peer) {
+        return AuthGate::TooMany;
+    }
+    let expected = { lock_data(data).auth_token.clone() };
+    if !expected.is_empty() && is_authorized(req, &expected) {
+        clear_auth_failures(data, peer);
+        return AuthGate::Allowed;
+    }
+    record_auth_failure(data, peer);
+    if is_auth_limited(data, peer) {
+        AuthGate::TooMany
+    } else {
+        AuthGate::Denied
+    }
+}
+
+fn is_authorized(req: &str, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    let exp = expected.as_bytes();
+    let mut authorization_headers = 0usize;
+    let mut matched = false;
     for line in req.lines().skip(1) {
         if line.is_empty() {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("authorization") {
-                if let Some((scheme, token)) = v.trim().split_once(|c: char| c.is_ascii_whitespace()) {
-                    if scheme.eq_ignore_ascii_case("bearer") && ct_eq(token.trim().as_bytes(), exp) {
-                        return true;
+                authorization_headers += 1;
+                // Duplicate Authorization -> header ambiguity / proxy bypass: reject.
+                if authorization_headers > 1 {
+                    return false;
+                }
+                if let Some((scheme, token)) =
+                    v.trim().split_once(|c: char| c.is_ascii_whitespace())
+                {
+                    if scheme.eq_ignore_ascii_case("bearer")
+                        && ct_eq(token.trim().as_bytes(), exp)
+                    {
+                        matched = true;
                     }
                 }
             }
         }
     }
-    false
+    authorization_headers == 1 && matched
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {
@@ -801,11 +957,25 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 
 fn write_unauthorized(stream: &mut TcpStream, head_only: bool) {
     let body = "{\"error\":\"unauthorized\"}";
+    let extra = format!("WWW-Authenticate: Bearer\r\n{SEC_HEADERS_API}");
     write_response_ext(
         stream,
         "401 Unauthorized",
         "application/json; charset=utf-8",
-        "WWW-Authenticate: Bearer\r\n",
+        &extra,
+        body,
+        head_only,
+    );
+}
+
+fn write_too_many(stream: &mut TcpStream, head_only: bool) {
+    let body = "{\"error\":\"too many attempts\"}";
+    let extra = format!("Retry-After: 60\r\n{SEC_HEADERS_API}");
+    write_response_ext(
+        stream,
+        "429 Too Many Requests",
+        "application/json; charset=utf-8",
+        &extra,
         body,
         head_only,
     );
@@ -966,4 +1136,6 @@ fn prom_label(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }

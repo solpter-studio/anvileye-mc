@@ -11,6 +11,7 @@ METRICS_PORT=19125
 WEBHOOK_LOG="$SERVER/webhook-received.jsonl"
 METRICS_OUT="$SERVER/metrics-scrape.txt"
 HEALTH_OUT="$SERVER/health-scrape.json"
+METRICS_AUTH=(-H "Authorization: Bearer integration-secret")
 
 mkdir -p "$SERVER/plugins/RustScan"
 
@@ -62,7 +63,7 @@ metrics:
   port: ${METRICS_PORT}
   path: "/metrics"
   web-enabled: true
-  auth-token: ""
+  auth-token: "integration-secret"
 export:
   directory: exports
 offline:
@@ -329,7 +330,7 @@ echo "rscan metrics" >&3
 sleep 1
 
 echo "Consultando endpoint Prometheus /metrics y /health en vivo..."
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$METRICS_OUT"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$METRICS_OUT"
 curl -fsS "http://127.0.0.1:${METRICS_PORT}/health" -o "$HEALTH_OUT"
 HTTP_404="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:${METRICS_PORT}/noexiste")"
 HTTP_405="$(curl -sS -X POST -o /dev/null -w '%{http_code}' "http://127.0.0.1:${METRICS_PORT}/metrics")"
@@ -379,11 +380,11 @@ WEB_SCAN="$SERVER/web-scan-latest.json"
 WEB_CSV="$SERVER/web-scan-latest.csv"
 WEB_CLUST="$SERVER/web-clusters-latest.json"
 curl -fsS "http://127.0.0.1:${METRICS_PORT}/" -o "$WEB_HTML"
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/overview" -o "$WEB_OV"
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/history" -o "$WEB_HIST"
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/scan/latest" -o "$WEB_SCAN"
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/scan/latest.csv" -o "$WEB_CSV"
-curl -fsS "http://127.0.0.1:${METRICS_PORT}/api/clusters/latest" -o "$WEB_CLUST"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/api/overview" -o "$WEB_OV"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/api/history" -o "$WEB_HIST"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/api/scan/latest" -o "$WEB_SCAN"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/api/scan/latest.csv" -o "$WEB_CSV"
+curl -fsS "${METRICS_AUTH[@]}" "http://127.0.0.1:${METRICS_PORT}/api/clusters/latest" -o "$WEB_CLUST"
 
 echo "Probando casos de error y entradas inválidas..."
 echo "rscan blocks material_inexistente 2" >&3

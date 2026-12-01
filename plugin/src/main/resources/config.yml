@@ -51,7 +51,9 @@ metrics:
   port: 9125
   path: /metrics
   web-enabled: true
-  auth-token: ""             # Recommended whenever metrics.enabled is true (Bearer or login prompt)
+  # REQUIRED when metrics.enabled=true: data APIs fail closed without it.
+  # Only Authorization: Bearer is accepted; ?token= URLs are rejected to avoid leaks.
+  auth-token: ""             # Set a long random token (e.g. `openssl rand -hex 32`)
 
 # Parallel offline Anvil (.mca / .mcc / LZ4 / Zlib) & playerdata scanner
 offline:

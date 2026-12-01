@@ -1,5 +1,7 @@
 mod analysis_tests;
 mod anvil_tests;
+mod attack_http_tests;
+mod attack_web_tests;
 mod exporter_tests;
 mod history_tests;
 mod metrics_webhook_tests;

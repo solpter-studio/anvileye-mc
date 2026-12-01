@@ -11,7 +11,7 @@
 **Offline Anvil (`.mca`), `playerdata`, Anti-Illegals, Chunk Health & Lag Scanner for Paper and Folia — powered by a native Rust engine (~81% Rust / ~19% Java).**
 
 > **v1.0.0** · **Universal JAR** tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`).  
-> Built by **Agustin & [Solpter Studio](https://modrinth.com/organization/solpter-studio)** · MIT License · **122 automated tests** (87 Rust + 35 Java including real JNI smoke tests).
+> Built by **Agustin & [Solpter Studio](https://modrinth.com/organization/solpter-studio)** · MIT License · **167 automated tests** (132 Rust + 35 Java including real JNI smoke tests and 45 web/HTTP attack tests).
 
 ---
 
@@ -84,6 +84,8 @@ By default the HTTP server binds to **`127.0.0.1:9125`** (loopback only). Access
 ssh -L 9125:127.0.0.1:9125 user@your-minecraft-server
 # Then open http://127.0.0.1:9125/ in your browser and enter your auth-token
 ```
+
+**Security model:** `/api/*` and `/metrics` fail closed if no token is configured; only `Authorization: Bearer` is accepted (`?token=` is rejected). `/` is a static shell, `/health` is a minimal public liveness check, `Host` is restricted to loopback/the configured bind (anti-DNS-rebinding), 20 failed auth attempts/min per IP return `429`, and the dashboard uses `script-src 'self'` with an external JS file.
 
 Or behind a TLS reverse proxy (Caddy example):
 

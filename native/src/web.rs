@@ -215,3 +215,6 @@ pub fn render_diff_json(a: &ScanRecord, b: &ScanRecord) -> Result<String, String
 
 /// Dashboard HTML embebido (se compila dentro del binario con `include_str!`).
 pub const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+
+/// JS estático del dashboard, servido en `/dashboard.js` para permitir CSP `script-src 'self'`.
+pub const DASHBOARD_JS: &str = include_str!("dashboard.js");

@@ -17,6 +17,7 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
     cfg.metrics_bind = "127.0.0.1".into();
     cfg.metrics_port = port;
     cfg.metrics_path = "/metrics".into();
+    cfg.metrics_auth_token = "test-token".into();
 
     let mut runtime = MetricsRuntime::default();
     assert!(runtime.format_status().contains("desactivadas"));
@@ -53,7 +54,7 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
 
     let resp_metrics = send_raw_http(
         port,
-        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(
         resp_metrics.starts_with("HTTP/1.1 200 OK\r\n"),
@@ -72,13 +73,13 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
 
     let resp_qs = send_raw_http(
         port,
-        "GET /metrics?debug=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        "GET /metrics?debug=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(resp_qs.starts_with("HTTP/1.1 200 OK\r\n"));
 
     let resp_health = send_raw_http(
         port,
-        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(
         resp_health.starts_with("HTTP/1.1 200 OK\r\n"),
@@ -112,7 +113,7 @@ fn metrics_real_http_endpoints_values_and_clean_stop() {
     runtime.update_server(f64::NAN, f64::INFINITY);
     let resp_nan = send_raw_http(
         port,
-        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(resp_nan.contains("rustscan_server_tps 20.00"));
     assert!(resp_nan.contains("rustscan_server_mspt 0.00"));
@@ -130,6 +131,7 @@ fn metrics_concurrent_scrapes_and_updates() {
     cfg.metrics_enabled = true;
     cfg.metrics_bind = "127.0.0.1".into();
     cfg.metrics_port = port;
+    cfg.metrics_auth_token = "test-token".into();
 
     let mut runtime = MetricsRuntime::default();
     let msg = runtime.configure(&cfg).expect("debe reportar servidor activo");
@@ -158,7 +160,7 @@ fn metrics_concurrent_scrapes_and_updates() {
             for i in 0..5 {
                 let path = if i % 2 == 0 { "/metrics" } else { "/health" };
                 let req = format!(
-                    "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                    "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n"
                 );
                 let resp = send_raw_http(port, &req);
                 assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{resp}");
@@ -313,6 +315,7 @@ fn metrics_configure_idempotent_same_config_and_status_toggle() {
     cfg.metrics_bind = "127.0.0.1".into();
     cfg.metrics_port = port;
     cfg.metrics_path = "/custom".into();
+    cfg.metrics_auth_token = "test-token".into();
 
     let mut rt = MetricsRuntime::default();
     assert!(rt.format_status().contains("desactivadas"));
@@ -330,7 +333,7 @@ fn metrics_configure_idempotent_same_config_and_status_toggle() {
 
     let resp = send_raw_http(
         port,
-        "GET /custom HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        "GET /custom HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n",
     );
     assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(resp.contains("rustscan_server_tps 18.50"));
@@ -649,12 +652,12 @@ fn http_hardening_slowloris_large_cookies_fragmented_tcp_and_url_encoded_token()
         "{huge_resp}"
     );
 
-    // 5) Bug #3b: ?token= URL-encoded con +, /, =, % -> 200 OK
+    // 5) Query token rechazado (se filtra en URL/historial/logs) -> 401
     let enc_resp = send_raw_http(
         port,
         "GET /api/overview?token=s3cr%2Bt%2Ftok%3D1%252 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
     );
-    assert!(enc_resp.starts_with("HTTP/1.1 200 OK"), "{enc_resp}");
+    assert!(enc_resp.starts_with("HTTP/1.1 401"), "{enc_resp}");
 
     // 6) Ronda 2 #7: Authorization: bearer (minúsculas, RFC 7235) -> 200 OK + headers de seguridad anti-fuga
     let lower_bearer = send_raw_http(
@@ -696,14 +699,14 @@ fn http_hardening_slowloris_large_cookies_fragmented_tcp_and_url_encoded_token()
     assert!(html_resp.contains("X-Content-Type-Options: nosniff\r\n"), "{html_resp}");
     assert!(html_resp.contains("X-Frame-Options: DENY\r\n"), "{html_resp}");
     assert!(html_resp.contains("Content-Security-Policy:"), "{html_resp}");
-    assert!(html_resp.contains("function esc(s)"), "debe definir esc() contra DOM XSS");
-    assert!(html_resp.contains("${esc(c.kind)}"), "c.kind debe escaparse en HTML");
-    assert!(html_resp.contains("${esc(x.detail)}"), "x.detail debe escaparse en HTML");
+    assert!(crate::web::DASHBOARD_JS.contains("function esc(s)"), "debe definir esc() contra DOM XSS");
+    assert!(crate::web::DASHBOARD_JS.contains("${esc(c.kind)}"), "c.kind debe escaparse en HTML");
+    assert!(crate::web::DASHBOARD_JS.contains("${esc(x.detail)}"), "x.detail debe escaparse en HTML");
 
     // 9) Ronda 2 #6: petición incompleta (EOF sin \r\n\r\n) -> 400 Bad Request, NO 200 OK
     let mut partial = TcpStream::connect(("127.0.0.1", port)).unwrap();
     partial.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-    partial.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n").unwrap();
+    partial.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n").unwrap();
     partial.shutdown(std::net::Shutdown::Write).unwrap();
     let mut partial_resp = String::new();
     partial.read_to_string(&mut partial_resp).unwrap();
