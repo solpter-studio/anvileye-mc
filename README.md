@@ -8,7 +8,7 @@
 
 # AnvilEye
 
-**Offline Anvil (`.mca`), `playerdata`, Anti-Illegals, Chunk Health & Lag Scanner for Paper and Folia — powered by a native Rust engine (~81% Rust / ~19% Java).**
+**Offline Anvil (`.mca`), `playerdata`, Anti-Illegals, Chunk Health & Lag Scanner for Paper and Folia — powered by a native Rust engine (~75% Rust / ~25% Java of core source bytes; GitHub's overall language bar is ~68% Rust, ~22% Java, ~10% shell/HTML/JS tooling).**
 
 > **v1.0.0** · **Universal JAR** (built by GitHub Actions) tested on **Paper 1.21.11 (Java 21)**, **Paper 26.1.2**, **Paper 26.2**, and **Paper 26.3 (Java 25)** + **Folia** (`folia-supported: true`). Local development builds are **Linux x86_64 only**; the universal 5-platform JAR is produced by CI.  
 > Built by **Agustin & [Solpter Studio](https://modrinth.com/organization/solpter-studio)** · MIT License · **167 automated tests** (132 Rust + 35 Java including real JNI smoke tests and 45 web/HTTP attack tests).
@@ -128,8 +128,8 @@ Because AnvilEye embeds compiled Rust libraries (`libscancore.so`, `scancore.dll
 ## Architecture & System Requirements
 
 ```text
-plugin/src/main/java/com/agustin/anvileye/   (6 thin Paper/Folia adapters ~19%)
-native/src/                                  (13 pure-Rust core modules ~81%)
+plugin/src/main/java/com/agustin/anvileye/   (6 thin Paper/Folia adapters ~25%)
+native/src/                                  (13 pure-Rust core modules ~75%)
   anvil.rs, nbt.rs, scanner.rs, analysis.rs, state.rs,
   history.rs, exporter.rs, watch.rs, webhook.rs, metrics.rs, web.rs, model.rs, lib.rs
 ```

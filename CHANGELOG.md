@@ -4,7 +4,7 @@ Todos los cambios notables de **AnvilEye** se documentan en este archivo.
 
 ## [1.0.0] - 2026-11-29
 
-Primera versión estable lista para producción, con motor **Rust-first (~80 % Rust / ~20 % Java)**, **JAR universal compatible con Paper 1.21.11 – 26.3+ y Folia** (Java 21 y Java 25), **167 tests automatizados** (132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP) y auditoría QA adversarial sobre servidores Paper reales.
+Primera versión estable lista para producción, con motor **Rust-first (~75 % Rust / ~25 % Java del código fuente)**, **JAR universal compatible con Paper 1.21.11 – 26.3+ y Folia** (Java 21 y Java 25), **167 tests automatizados** (132 Rust + 35 Java, incl. smoke JNI real y 45 tests de ataque web/HTTP) y auditoría QA adversarial sobre servidores Paper reales.
 
 ### Añadido
 - **Compatibilidad universal Paper 1.21.11 – 26.3+ y Folia (`folia-supported: true`):**

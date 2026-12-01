@@ -5,7 +5,7 @@
 # AnvilEye
 
 Plugin de administración y auditoría para **Paper y Folia** con arquitectura
-**Rust-first** (**80 % Rust / 20 % Java**): prácticamente todo el motor corre en
+**Rust-first** (**~75 % Rust / ~25 % Java** del código fuente; la barra global de GitHub es ~68 % Rust, ~22 % Java y ~10 % shell/HTML/JS): prácticamente todo el motor corre en
 una librería nativa **Rust** vía JNI (escáner online y offline paralelo `.mca`
 con **Zlib, GZip, raw y LZ4**, buscador de ítems en cofres/shulkers/bundles y
 `playerdata/*.dat` + Ender Chests, auditoría anti-ilegales, auditoría de salud
@@ -63,10 +63,10 @@ Un único JAR compilado en bytecode Java 21 (`api-version: '1.21'`, `folia-suppo
   `/rscan diff [idA] [idB]` · `/rscan watch <status|on|off|now>` ·
   `/rscan status` · `/rscan cancel` · `/rscan export [json|csv]` · `/rscan reload`.
 
-## Arquitectura Rust-first (80 % Rust / 20 % Java)
+## Arquitectura Rust-first (75 % Rust / 25 % Java)
 
 ```
-Paper / Folia (capa fina en Java — 6 archivos, ~20 % SLOC, folia-supported: true)
+Paper / Folia (capa fina en Java — 6 archivos, ~25 % del código, folia-supported: true)
   AnvilEyePlugin  -> ciclo de vida onEnable/onDisable
   ScanCommand     -> parseo de comandos (online y offline) y tab-completion
   Config          -> lectura de config.yml -> TSV a Rust
@@ -75,7 +75,7 @@ Paper / Folia (capa fina en Java — 6 archivos, ~20 % SLOC, folia-supported: tr
   NativeBridge    -> extracción del .so/.dll/.dylib y puente JNI
          |
          v  JNI (catch_unwind en cada punto de entrada)
-libscancore (motor en Rust — 13 módulos, ~80 % SLOC, 100 % pure Rust: jni + flate2 + lz4_flex)
+libscancore (motor en Rust — 13 módulos, ~75 % del código, 100 % pure Rust: jni + flate2 + lz4_flex)
   native/src/anvil.rs     -> escáner offline paralelo (.mca/.mcc, Zlib/GZip/raw/LZ4, playerdata, audit, health, items)
   native/src/nbt.rs       -> parser binario NBT streaming sin DOM (palette 1.16+, shulkers/bundles, enchants, audit, bloat)
   native/src/web.rs       -> Panel Web interactivo HTML/Canvas + serializers JSON/CSV de la API
