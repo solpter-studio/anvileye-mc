@@ -45,6 +45,10 @@ jobs:
             cross: true
 
     steps:
+      - name: Configure Git for SHA-256 repository
+        run: |
+          git config --global init.defaultObjectFormat sha256
+          git --version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
@@ -96,6 +100,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Configure Git for SHA-256 repository
+        run: |
+          git config --global init.defaultObjectFormat sha256
+          git --version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
@@ -188,6 +196,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Configure Git for SHA-256 repository
+        run: |
+          git config --global init.defaultObjectFormat sha256
+          git --version
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
