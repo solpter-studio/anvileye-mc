@@ -46,6 +46,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Install aarch64 cross-linker (glibc 2.35 baseline on ubuntu-22.04)
         if: matrix.platform == 'linux-aarch64'
@@ -95,6 +97,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Download all native binaries
         uses: actions/download-artifact@v4
@@ -185,6 +189,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Verify tag matches Cargo.toml, pom.xml and plugin.yml
         run: |
