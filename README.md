@@ -102,6 +102,7 @@ rustscan.example.com {
 Because RustScan embeds compiled Rust libraries (`libscancore.so`, `scancore.dll`, `libscancore.dylib`) inside the universal JAR, transparency is a first-class priority:
 
 - **100% Open Source & Pure Rust:** zero `unsafe` blocks in RustScan, zero external C/OpenSSL libraries (only `jni`, `flate2` with pure-Rust `rust_backend`, and `lz4_flex`). See `THIRD_PARTY_LICENSES.md`.
+- **Security policy:** see [SECURITY.md](SECURITY.md) for the threat model, supported versions and private vulnerability reporting.
 - **Reproducible CI & SLSA Provenance:** `.github/workflows/ci.yml` compiles all 5 targets from source with `cargo --locked`, verifies Linux `glibc <= 2.35`, attaches `checksums.txt` (SHA-256 for the JAR and every native binary), and publishes **GitHub Artifact Attestations** (`actions/attest-build-provenance`).
 - **Zero Telemetry & Safe Defaults:** `metrics.enabled: false` and `watch.enabled: false` by default; no outbound network connections unless you explicitly configure `watch.webhook-url`.
 - **Build Locally in One Command:**
