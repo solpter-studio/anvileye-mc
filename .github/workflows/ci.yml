@@ -33,11 +33,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             lib: scancore.dll
             cross: false
-          - platform: macos-aarch64
-            os: macos-15
-            target: aarch64-apple-darwin
-            lib: libscancore.dylib
-            cross: false
           - platform: macos-x86_64
             os: macos-13
             target: x86_64-apple-darwin
@@ -83,6 +78,23 @@ jobs:
             echo "ERROR: símbolo glibc > 2.35 detectado en $LIB"
             exit 1
           fi
+
+      - name: Add macOS ARM64 target
+        if: matrix.platform == 'macos-x86_64'
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Build macOS ARM64 native library
+        if: matrix.platform == 'macos-x86_64'
+        working-directory: native
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Upload macOS ARM64 artifact
+        if: matrix.platform == 'macos-x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-aarch64
+          path: native/target/aarch64-apple-darwin/release/libscancore.dylib
+          if-no-files-found: error
 
       - name: Upload native artifact
         uses: actions/upload-artifact@v4
