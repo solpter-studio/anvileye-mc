@@ -34,7 +34,7 @@ jobs:
             lib: scancore.dll
             cross: false
           - platform: macos-x86_64
-            os: macos-13
+            os: getmac-sequoia
             target: x86_64-apple-darwin
             lib: libscancore.dylib
             cross: false
